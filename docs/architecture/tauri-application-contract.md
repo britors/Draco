@@ -166,7 +166,8 @@ O shell inicial em `src-tauri` expõe:
 | `parse_connection_url` | transformar uma URL `postgres://`/`postgresql://` em campos do formulário; a senha da URL volta só para o campo de senha transitório e o salvamento continua exigindo `test_connection` |
 | `preview_connection_imports` / `choose_connection_import_file` | ler `PGSERVICEFILE`/`~/.pg_service.conf` e `PGPASSFILE`/`~/.pgpass`, ou um arquivo escolhido no seletor nativo, e listar candidatos sem senha (apenas `has_password`) |
 | `import_connections` / `discard_connection_import` | testar e salvar os candidatos selecionados da última pré-visualização (válida por 10 minutos); as senhas lidas ficam só na memória do backend até irem para o Secret Service |
-| `execute_query` / `execute_script` | executar SQL pela conexão ativa |
+| `execute_query` / `execute_script` | executar SQL pela conexão ativa; o resultado traz `column_types` (vazio em script) e `notices`, até 500 mensagens do servidor |
+| `open_sql_file` / `save_sql_file` | abrir e salvar `.sql` pelo diálogo nativo; a webview recebe só o nome e um `file_id`, nunca o caminho. Recusa arquivo acima de 10 MB, fora de UTF-8 ou alterado por outro programa |
 | `execute_explain` | gerar plano JSON com `EXPLAIN` puro, sem `ANALYZE` |
 | `cancel_query` | cancelar a operação ativa |
 | `list_history` / `delete_history_entry` / `clear_history` | histórico limitado a 50 itens |

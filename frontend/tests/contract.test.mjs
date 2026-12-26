@@ -278,7 +278,7 @@ test('SQL editor overlays local syntax highlighting without introducing untruste
   }
   assert.match(app, /function syncEditorHighlight/);
   assert.match(app, /function setEditorValue/);
-  assert.match(app, /highlightSqlIncremental\(editor\.value, sqlHighlightCache\)/);
+  assert.match(app, /highlightSqlIncremental\(editor\.value, sqlHighlightCache, markedStatement\)/);
   assert.match(app, /overlay\.innerHTML = highlighted\.html/);
   assert.match(app, /syncEditorHighlight\(\); void updateAutocomplete\(\)/);
   assert.match(app, /byId\('sql-editor'\)\.addEventListener\('scroll'/);

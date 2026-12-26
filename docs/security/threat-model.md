@@ -21,8 +21,10 @@ arbitrários enviados pelo frontend.
 A única janela é `main` e sua capability concede apenas cinco controles explícitos da própria
 janela (fechar, minimizar, maximizar, alternar maximização e iniciar drag). Não há plugins de
 filesystem, dialog, shell, process, HTTP ou URL remota habilitados. Os seletores nativos de arquivo
-são abertos por dois comandos Rust estreitos usando `rfd`; não concedem uma API de arquivo à
-webview. A execução de
+são abertos por comandos Rust estreitos usando `rfd`; não concedem uma API de arquivo à
+webview. Os arquivos `.sql` do editor (`src-tauri/src/sql_files.rs`) chegam a ela só com o nome e um
+número: salvar de novo só alcança um arquivo que o usuário já escolheu no diálogo, e nunca por cima
+de uma alteração feita por outro programa. A execução de
 backup usa somente os binários fixos `pg_dump`, `pg_restore` e `psql`, iniciados pelo backend sem
 shell intermediário.
 

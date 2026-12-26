@@ -1,8 +1,9 @@
 import { resultRowToText, resultToTsv, serializeResult } from './result-export.js';
 import { highlightSqlIncremental } from './sql-highlight.js';
+import { statementAt } from './sql-statement.js';
 import { applySuggestion, buildCompletionIndex, suggest } from './sql-autocomplete.js';
 import { visibleRange } from './virtual-list.js';
-import { explorerDatabases, explorerMenuActions, groupSchemaObjects, qualifiedName, schemaGroups, schemaObjectSql, tableSelectSql } from './explorer-navigation.js';
+import { explorerDatabases, explorerMenuActions, groupSchemaObjects, qualifiedName, schemaGroups, schemaObjectSql, sqlName, tableSelectSql } from './explorer-navigation.js';
 import { openContextMenu } from './context-menu.js';
 import { nextTableSort, TABLE_FILTER_OPERATORS, tableFilterLabel, tableFilterNeedsValue } from './table-view.js';
 import { clampResultColumnWidth } from './result-columns.js';
@@ -411,19 +412,33 @@ function showPreferenceSection(name) {
 }
 
 let sqlHighlightCache = [];
+let markedStatement = -1;
+
+// The statement "Run query" would execute, marked only when there is more than one to choose from.
+function statementToMark(editor) {
+  if (editor.selectionStart !== editor.selectionEnd) return -1;
+  const statement = statementAt(editor.value, editor.selectionStart);
+  return statement && !statement.only ? statement.index : -1;
+}
+
+function syncCurrentStatement() {
+  if (statementToMark(byId('sql-editor')) !== markedStatement) syncEditorHighlight();
+}
 
 function syncEditorHighlight() {
   const editor = byId('sql-editor');
   const overlay = byId('sql-editor-highlight');
-  const highlighted = highlightSqlIncremental(editor.value, sqlHighlightCache);
+  markedStatement = statementToMark(editor);
+  const highlighted = highlightSqlIncremental(editor.value, sqlHighlightCache, markedStatement);
   sqlHighlightCache = highlighted.cache;
   overlay.innerHTML = highlighted.html;
   overlay.scrollTop = editor.scrollTop;
   overlay.scrollLeft = editor.scrollLeft;
 }
 
-function setEditorValue(text) {
+function setEditorValue(text, cursor = 0) {
   byId('sql-editor').value = text;
+  byId('sql-editor').setSelectionRange(cursor, cursor);
   syncEditorHighlight();
   hideAutocomplete();
 }
@@ -572,7 +587,7 @@ async function updateProgrammingAutocomplete() {
 
 function saveCurrentQueryTab() {
   const tab = state.queryTabs.find((item) => item.id === state.currentQueryTabId);
-  if (tab) tab.sql = byId('sql-editor').value;
+  if (tab) { tab.sql = byId('sql-editor').value; tab.cursor = byId('sql-editor').selectionStart; }
 }
 
 function renderQueryTabs() {
@@ -618,7 +633,7 @@ function selectQueryTab(id) {
   const tab = state.queryTabs.find((item) => item.id === id);
   if (!tab) return;
   state.currentQueryTabId = id;
-  setEditorValue(tab.sql);
+  setEditorValue(tab.sql, tab.cursor);
   renderQueryTabs();
   byId('sql-editor').focus();
 }
@@ -647,7 +662,7 @@ function closeQueryTab(id) {
   if (state.currentQueryTabId === id) {
     const next = state.queryTabs[Math.max(0, index - 1)];
     state.currentQueryTabId = next.id;
-    setEditorValue(next.sql);
+    setEditorValue(next.sql, next.cursor);
   }
   renderQueryTabs();
 }
@@ -676,6 +691,39 @@ function openSqlInNewTab(sql, connectionId, label = null) {
   renderQueryTabs();
 }
 
+async function openSqlFile() {
+  try {
+    const file = await invoke('open_sql_file');
+    if (!file) return;
+    saveCurrentQueryTab();
+    const current = state.queryTabs.find((item) => item.id === state.currentQueryTabId);
+    if (current?.sql.trim() || current?.fileId) openSqlInNewTab(file.content, byId('query-connection').value, file.name);
+    const tab = state.queryTabs.find((item) => item.id === state.currentQueryTabId);
+    tab.sql = file.content; tab.label = file.name; tab.fileId = file.file_id;
+    setEditorValue(file.content);
+    renderQueryTabs();
+    byId('query-status').textContent = t('sqlFile.opened', { name: file.name });
+    byId('sql-editor').focus();
+  } catch (error) {
+    await showAlert(errorMessage(error, t), t('sqlFile.openFailed'));
+  }
+}
+
+async function saveSqlFile(chooseName = false) {
+  saveCurrentQueryTab();
+  const tab = state.queryTabs.find((item) => item.id === state.currentQueryTabId);
+  if (!tab) return;
+  try {
+    const file = await invoke('save_sql_file', { content: tab.sql, fileId: chooseName ? null : tab.fileId ?? null, suggestedName: tab.fileId ? tab.label : null });
+    if (!file) return;
+    tab.label = file.name; tab.fileId = file.file_id;
+    renderQueryTabs();
+    byId('query-status').textContent = t('sqlFile.saved', { name: file.name });
+  } catch (error) {
+    await showAlert(errorMessage(error, t), t('sqlFile.saveFailed'));
+  }
+}
+
 async function saveCurrentSnippet() {
   const name = await showPrompt(t('snippets.saveMessage'), t('snippets.saveTitle'), t('snippets.name'), t('snippets.namePlaceholder'));
   const sql = byId('sql-editor').value;
@@ -692,6 +740,15 @@ function selectedQueryText() {
   const editor = byId('sql-editor');
   const selected = editor.value.slice(editor.selectionStart, editor.selectionEnd).trim();
   return selected || editor.value;
+}
+
+// What "Run query" and "Explain" execute: the selection or the statement under the cursor.
+function sqlToRun() {
+  const editor = byId('sql-editor');
+  const selection = editor.value.slice(editor.selectionStart, editor.selectionEnd).trim();
+  if (selection) return { sql: selection, source: 'selection' };
+  const statement = statementAt(editor.value, editor.selectionStart);
+  return { sql: statement?.sql || '', source: statement && !statement.only ? 'statement' : 'editor' };
 }
 
 function formatSql(sql) {
@@ -4118,7 +4175,7 @@ const RESULT_OVERSCAN = 10;
 const RESULT_DEFAULT_COLUMN_WIDTH = 180;
 let resultVirtualCleanup = null;
 
-function buildResultHeader(column, index, columnElement) {
+function buildResultHeader(column, index, columnElement, type = '') {
   const cell = document.createElement('th');
   cell.className = 'result-column-header';
   const label = document.createElement('span');
@@ -4166,7 +4223,15 @@ function buildResultHeader(column, index, columnElement) {
   });
   setWidth(RESULT_DEFAULT_COLUMN_WIDTH);
   cell.dataset.columnIndex = String(index);
-  cell.append(label, resizer);
+  cell.append(label);
+  if (type) {
+    const kind = document.createElement('small');
+    kind.className = 'result-column-type';
+    kind.textContent = type;
+    kind.title = type;
+    cell.append(kind);
+  }
+  cell.append(resizer);
   return cell;
 }
 
@@ -4250,6 +4315,41 @@ function resultWarnings(result) {
   return warnings;
 }
 
+function showResultSection(section) {
+  for (const button of document.querySelectorAll('[data-result-section]')) {
+    const active = button.dataset.resultSection === section;
+    button.classList.toggle('active', active);
+    button.setAttribute('aria-selected', String(active));
+  }
+  byId('result-grid').hidden = section !== 'data';
+  byId('result-notices').hidden = section !== 'notices';
+}
+
+// The tab opens by itself only when the messages are all there is to see.
+function renderNotices(result) {
+  const notices = result?.notices || [];
+  byId('result-notices-tab').textContent = notices.length ? t('results.noticesCount', { count: notices.length }) : t('results.notices');
+  const list = byId('result-notices');
+  list.replaceChildren();
+  if (!notices.length) {
+    const empty = document.createElement('div');
+    empty.className = 'empty-state';
+    empty.textContent = t('results.noNotices');
+    list.append(empty);
+  }
+  for (const notice of notices) {
+    const item = document.createElement('article');
+    item.className = 'result-notice';
+    const severity = document.createElement('strong');
+    severity.textContent = notice.severity;
+    const message = document.createElement('span');
+    message.textContent = [notice.message, notice.detail, notice.hint].filter(Boolean).join('\n');
+    item.append(severity, message);
+    list.append(item);
+  }
+  showResultSection(notices.length && !result.columns.length ? 'notices' : 'data');
+}
+
 function renderResult(result) {
   state.result = result;
   if (resultVirtualCleanup) { resultVirtualCleanup(); resultVirtualCleanup = null; }
@@ -4259,6 +4359,7 @@ function renderResult(result) {
   byId('export-csv').disabled = !result;
   byId('export-json').disabled = !result;
   byId('copy-result').disabled = !result;
+  renderNotices(result);
   if (!result) {
     byId('result-summary').textContent = t('results.none');
     delete byId('result-summary').dataset.rows;
@@ -4286,7 +4387,7 @@ function renderResult(result) {
   for (const [index, column] of result.columns.entries()) {
     const columnElement = document.createElement('col');
     columnGroup.append(columnElement);
-    headerRow.append(buildResultHeader(column, index, columnElement));
+    headerRow.append(buildResultHeader(column, index, columnElement, result.column_types?.[index]));
   }
   const actionColumn = document.createElement('col');
   actionColumn.className = 'result-action-column';
@@ -4305,8 +4406,7 @@ async function runQuery(mode = 'query') {
   const script = mode === 'script';
   const explain = mode === 'explain';
   const id = byId('query-connection').value;
-  const sql = script ? byId('sql-editor').value : selectedQueryText();
-  const selectionActive = !script && byId('sql-editor').selectionStart !== byId('sql-editor').selectionEnd;
+  const { sql, source } = script ? { sql: byId('sql-editor').value, source: 'editor' } : sqlToRun();
   if (!id) { byId('query-status').textContent = t('common.selectConnected'); return; }
   if (!sql.trim()) { byId('query-status').textContent = t('query.empty'); return; }
   saveCurrentQueryTab();
@@ -4317,7 +4417,7 @@ async function runQuery(mode = 'query') {
   byId('run-script').disabled = true;
   byId('explain-query').disabled = true;
   byId('cancel-query').hidden = false;
-  byId('query-status').textContent = explain ? t('query.planning') : script ? t('query.runningScript') : selectionActive ? t('query.runningSelection') : t('query.running');
+  byId('query-status').textContent = explain ? t('query.planning') : script ? t('query.runningScript') : t({ selection: 'query.runningSelection', statement: 'query.runningStatement', editor: 'query.running' }[source]);
   byId('result-error').textContent = '';
   const operationKind = explain ? 'explain' : script ? 'script' : 'query';
   const startedAt = performance.now();
@@ -4634,6 +4734,37 @@ function showExplorerFolder(folder, open) {
 
 const EXPLORER_ICONS = { table: '▦', view: '◇', function: 'ƒ', procedure: '⚙', sequence: '↗', trigger: '⚡' };
 
+// A text field receives dropped text by itself, at the point where it is dropped.
+function makeNameDraggable(item, name) {
+  item.draggable = true;
+  item.addEventListener('dragstart', (event) => {
+    event.dataTransfer.setData('text/plain', name());
+    event.dataTransfer.effectAllowed = 'copy';
+  });
+}
+
+let dragOpenTimer = null;
+
+// The editor is another screen: holding the dragged name over its menu item opens it.
+function setupNameDragging() {
+  const target = document.querySelector('.nav-item[data-view="query"]');
+  const cancel = () => { clearTimeout(dragOpenTimer); dragOpenTimer = null; target.classList.remove('drag-target'); };
+  const holdsText = (event) => [...event.dataTransfer.types].includes('text/plain');
+  target.addEventListener('dragenter', (event) => {
+    if (!holdsText(event) || dragOpenTimer) return;
+    target.classList.add('drag-target');
+    dragOpenTimer = setTimeout(() => { cancel(); switchView('query'); showQueryWorkspaceSection('editor'); }, 400);
+  });
+  target.addEventListener('dragover', (event) => { if (holdsText(event)) event.preventDefault(); });
+  target.addEventListener('dragleave', (event) => { if (!target.contains(event.relatedTarget)) cancel(); });
+  target.addEventListener('drop', (event) => { event.preventDefault(); cancel(); });
+  document.addEventListener('dragend', cancel);
+  // A file dropped on the window would replace the application.
+  for (const type of ['dragover', 'drop']) {
+    document.addEventListener(type, (event) => { if ([...event.dataTransfer.types].includes('Files')) event.preventDefault(); });
+  }
+}
+
 function appendExplorerObject(parent, id, schemaName, object) {
   const isTable = ['table', 'view'].includes(object.kind);
   const item = document.createElement('button'); item.type = 'button'; item.className = 'tree-item schema-object';
@@ -4641,6 +4772,7 @@ function appendExplorerObject(parent, id, schemaName, object) {
   const detail = document.createElement('small'); detail.textContent = isTable ? formatEstimatedRows(object.estimated_rows) : object.detail || object.kind;
   item.append(name, detail);
   if (isTable) { item.dataset.schema = schemaName; item.dataset.table = object.name; }
+  makeNameDraggable(item, () => (object.kind === 'trigger' ? sqlName(object.name) : qualifiedName(schemaName, object.name)));
   const row = document.createElement('div'); row.className = 'tree-object-row';
   const open = () => {
     selectExplorerSchema(id, schemaName);
@@ -5216,8 +5348,17 @@ function handleAutocompleteKeydown(event) {
 }
 byId('sql-editor').addEventListener('keydown', (event) => {
   if (handleAutocompleteKeydown(event)) return;
-  if ((event.ctrlKey || event.metaKey) && event.key === 'Enter') { event.preventDefault(); runQuery(); }
+  if (!(event.ctrlKey || event.metaKey)) return;
+  if (event.key === 'Enter') { event.preventDefault(); runQuery(); }
+  else if (event.key.toLowerCase() === 's') { event.preventDefault(); void saveSqlFile(event.shiftKey); }
+  else if (event.key.toLowerCase() === 'o') { event.preventDefault(); void openSqlFile(); }
 });
+byId('open-sql-file').addEventListener('click', () => void openSqlFile());
+byId('save-sql-file').addEventListener('click', () => void saveSqlFile());
+for (const button of document.querySelectorAll('[data-result-section]')) button.addEventListener('click', () => showResultSection(button.dataset.resultSection));
+for (const type of ['keyup', 'pointerup', 'focus', 'select']) byId('sql-editor').addEventListener(type, syncCurrentStatement);
+document.addEventListener('selectionchange', () => { if (document.activeElement === byId('sql-editor')) syncCurrentStatement(); });
+setupNameDragging();
 byId('sql-editor').addEventListener('input', () => { syncEditorHighlight(); void updateAutocomplete(); });
 byId('sql-editor').addEventListener('click', hideAutocomplete);
 byId('sql-editor').addEventListener('scroll', () => {

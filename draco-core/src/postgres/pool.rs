@@ -12,12 +12,14 @@ use tokio_postgres_rustls::MakeRustlsConnect;
 
 use crate::connection::{DbConnection, TlsMode};
 use crate::error::{CoreError, Result};
+use crate::postgres::notices::{NoticeConnect, Notices, ServerNotice};
 use crate::postgres::tls;
 use crate::postgres::tunnel::SshTunnel;
 
 #[derive(Clone)]
 pub struct PostgresDriver {
     pool: Pool,
+    notices: Notices,
     app_name: String,
     statement_timeout_ms: u32,
     tunnel: Option<Arc<SshTunnel>>,
@@ -41,6 +43,8 @@ pub struct TextQueryResult {
     pub total_rows: u64,
     /// The SQL left a transaction open and it was rolled back.
     pub rolled_back: bool,
+    /// What the server said while the SQL ran, up to `MAX_NOTICES`.
+    pub notices: Vec<ServerNotice>,
 }
 
 /// Outcome of the last statement of a script.
@@ -55,6 +59,8 @@ pub struct ScriptResult {
     pub affected: u64,
     /// The SQL left a transaction open and it was rolled back.
     pub rolled_back: bool,
+    /// What the server said while the SQL ran, up to `MAX_NOTICES`.
+    pub notices: Vec<ServerNotice>,
 }
 
 /// Most rows kept in memory for one editor result. The rest is read and discarded, not cancelled,
@@ -92,6 +98,31 @@ pub(crate) fn unique_column_names<'a>(names: impl Iterator<Item = &'a str>) -> V
             unique
         })
         .collect()
+}
+
+/// The name `psql` shows for a type. The result only carries the type's identity, so a length or
+/// precision such as `numeric(10,2)` is not known here.
+pub(crate) fn type_label(kind: &Type) -> String {
+    if let tokio_postgres::types::Kind::Array(item) = kind.kind() {
+        return format!("{}[]", type_label(item));
+    }
+    match kind.name() {
+        "int2" => "smallint",
+        "int4" => "integer",
+        "int8" => "bigint",
+        "float4" => "real",
+        "float8" => "double precision",
+        "bool" => "boolean",
+        "varchar" => "character varying",
+        "bpchar" => "character",
+        "timestamp" => "timestamp without time zone",
+        "timestamptz" => "timestamp with time zone",
+        "time" => "time without time zone",
+        "timetz" => "time with time zone",
+        "varbit" => "bit varying",
+        name => name,
+    }
+    .to_string()
 }
 
 /// Whether `sql` could leave a transaction open. Only `BEGIN` and `START TRANSACTION` open one, so
@@ -163,6 +194,7 @@ async fn text_query(
         rows,
         total_rows,
         rolled_back: false,
+        notices: Vec::new(),
     })
 }
 
@@ -309,9 +341,24 @@ impl PostgresDriver {
             RecyclingMethod::Fast
         };
         let manager_config = ManagerConfig { recycling_method };
+        let notices = Notices::default();
         let manager = match &tls {
-            Some(tls) => Manager::from_config(pg_config, tls.clone(), manager_config),
-            None => Manager::from_config(pg_config, NoTls, manager_config),
+            Some(tls) => Manager::from_connect(
+                pg_config,
+                NoticeConnect {
+                    tls: tls.clone(),
+                    notices: notices.clone(),
+                },
+                manager_config,
+            ),
+            None => Manager::from_connect(
+                pg_config,
+                NoticeConnect {
+                    tls: NoTls,
+                    notices: notices.clone(),
+                },
+                manager_config,
+            ),
         };
 
         let pool = Pool::builder(manager)
@@ -327,6 +374,7 @@ impl PostgresDriver {
 
         Ok(Self {
             pool,
+            notices,
             app_name: app_name.to_string(),
             statement_timeout_ms,
             tunnel,
@@ -426,10 +474,13 @@ impl PostgresDriver {
     /// multi-statement buffer still shows a result, not just a side effect.
     pub async fn simple_query(&self, sql: &str) -> Result<ScriptResult> {
         let client = self.pool.get().await?;
+        let listening = self.notices.listen(&client).await;
         let result = script_query(&client, sql).await;
+        let notices = listening.take();
         let rolled_back = close_open_transaction(client, sql).await;
         Ok(ScriptResult {
             rolled_back,
+            notices,
             ..result?
         })
     }
@@ -442,10 +493,13 @@ impl PostgresDriver {
     /// statements are rejected before anything runs.
     pub async fn query_text(&self, sql: &str) -> Result<TextQueryResult> {
         let client = self.pool.get().await?;
+        let listening = self.notices.listen(&client).await;
         let result = text_query(&client, sql).await;
+        let notices = listening.take();
         let rolled_back = close_open_transaction(client, sql).await;
         Ok(TextQueryResult {
             rolled_back,
+            notices,
             ..result?
         })
     }
@@ -457,13 +511,16 @@ impl PostgresDriver {
         cancel_rx: watch::Receiver<bool>,
     ) -> Result<TextQueryResult> {
         let client = self.pool.get().await?;
+        let listening = self.notices.listen(&client).await;
         let cancel_token = client.cancel_token();
         let result = self
             .cancelable(cancel_token, text_query(&client, sql), cancel_rx)
             .await;
+        let notices = listening.take();
         let rolled_back = close_open_transaction(client, sql).await;
         Ok(TextQueryResult {
             rolled_back,
+            notices,
             ..result?
         })
     }
@@ -489,13 +546,16 @@ impl PostgresDriver {
         cancel_rx: watch::Receiver<bool>,
     ) -> Result<ScriptResult> {
         let client = self.pool.get().await?;
+        let listening = self.notices.listen(&client).await;
         let cancel_token = client.cancel_token();
         let result = self
             .cancelable(cancel_token, script_query(&client, sql), cancel_rx)
             .await;
+        let notices = listening.take();
         let rolled_back = close_open_transaction(client, sql).await;
         Ok(ScriptResult {
             rolled_back,
+            notices,
             ..result?
         })
     }
