@@ -670,16 +670,22 @@ select:not(:disabled):active { background-color: var(--color-surface-raised); }
 .object-dialog-panel { position: relative; display: flex; width: min(980px, 100%); max-height: min(860px, calc(100vh - 40px)); flex-direction: column; overflow: hidden; border: 1px solid var(--color-border-strong); border-radius: 11px; background: var(--color-canvas); box-shadow: 0 24px 90px rgba(0, 0, 0, .56); }
 .object-dialog-heading { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 18px 20px; border-bottom: 1px solid var(--color-border); }
 .object-dialog-heading h2 { margin: 0; font-size: 18px; }
-.object-dialog-body { display: grid; gap: 16px; padding: 20px; overflow: auto; }
+.object-dialog-body { display: grid; grid-auto-rows: max-content; gap: 16px; padding: 20px; overflow: auto; }
 .object-dialog-actions { display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 9px; padding: 14px 20px; border-top: 1px solid var(--color-border); }
 .object-dialog-actions .form-status { min-height: 0; margin: 0 auto 0 0; }
 .object-form-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
 .object-form-grid textarea, .definition-editor { width: 100%; min-height: 320px; padding: 12px; resize: vertical; border: 1px solid var(--color-border-strong); border-radius: 8px; outline: none; color: var(--color-text); background: var(--color-surface-input); font: 12px/1.5 var(--font-mono); }
 .object-form-grid textarea:focus, .definition-editor:focus { border-color: var(--color-action); box-shadow: var(--focus-ring); }
 .column-editor-list { display: grid; gap: 8px; }
-.column-editor-row { display: grid; grid-template-columns: minmax(130px, 1.2fr) minmax(130px, 1fr) auto auto auto minmax(130px, 1fr) minmax(170px, 1.3fr) minmax(110px, .7fr) auto; align-items: end; gap: 8px; padding: 10px; border: 1px solid var(--color-border); border-radius: 8px; background: var(--color-canvas); }
-.column-editor-row label { min-width: 0; }
-.column-editor-row .check-row { align-self: center; margin: 0; padding-top: 18px; }
+/* Creating a table shows more fields than editing one: they share the row and wrap when needed. */
+.column-editor-row { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 10px; padding: 10px; border: 1px solid var(--color-border); border-radius: 8px; background: var(--color-canvas); }
+.column-editor-row > label { flex: 1.4 1 140px; min-width: 0; }
+.column-editor-row > label:nth-child(1) { flex: 1.4 1 215px; }
+.column-editor-row > label:nth-child(2) { flex: 1.4 1 235px; }
+.column-editor-row > .check-row { flex: none; min-height: 37px; margin: 0; }
+.column-editor-row > .button { flex: none; min-height: 37px; }
+.object-dialog-panel:has(.column-editor-list) { width: min(1400px, 100%); }
+.column-editor-row > label:nth-child(8) { flex-grow: 0; }
 .column-editor-row.removed { opacity: .52; }
 .column-editor-row.removed input:not([type="checkbox"]), .column-editor-row.removed select { pointer-events: none; }
 .object-sql-preview { max-height: 220px; margin: 0; padding: 12px; overflow: auto; border: 1px solid var(--color-border); border-radius: 8px; color: var(--color-text); background: var(--color-surface-input); font: 12px/1.5 var(--font-mono); white-space: pre; }
