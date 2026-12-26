@@ -1,4 +1,5 @@
 pub mod backup;
+pub mod notices;
 pub mod pool;
 pub mod queries;
 mod tls;

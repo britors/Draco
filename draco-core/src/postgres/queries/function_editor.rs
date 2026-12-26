@@ -2,7 +2,8 @@ use serde::Serialize;
 
 use super::helpers::*;
 use crate::error::Result;
-use crate::postgres::pool::{PostgresDriver, ScriptResult, TextQueryResult};
+use crate::postgres::notices::ServerNotice;
+use crate::postgres::pool::{type_label, PostgresDriver, ScriptResult, TextQueryResult};
 use tokio::sync::watch;
 
 #[derive(Debug, Clone, Serialize)]
@@ -58,6 +59,9 @@ pub struct FunctionTestResult {
     pub total_rows: u64,
     /// The SQL left a transaction open, so its changes were rolled back.
     pub rolled_back: bool,
+    /// Type of each column, empty when the protocol does not tell (scripts and routines).
+    pub column_types: Vec<String>,
+    pub notices: Vec<ServerNotice>,
 }
 
 pub async fn call_function(driver: &PostgresDriver, sql: &str) -> Result<FunctionTestResult> {
@@ -174,6 +178,8 @@ pub async fn call_routine(
         rows: rows.iter().map(row_to_json_map).collect(),
         total_rows: rows.len() as u64,
         rolled_back: false,
+        column_types: Vec::new(),
+        notices: Vec::new(),
     })
 }
 
@@ -220,6 +226,12 @@ fn text_query_result(result: TextQueryResult) -> QueryResult {
             .collect(),
         total_rows: result.total_rows,
         rolled_back: result.rolled_back,
+        column_types: result
+            .columns
+            .iter()
+            .map(|(_, kind)| type_label(kind))
+            .collect(),
+        notices: result.notices,
     }
 }
 
@@ -261,6 +273,8 @@ fn script_query_result(script: ScriptResult) -> QueryResult {
             rows: vec![map],
             total_rows: 1,
             rolled_back: script.rolled_back,
+            column_types: Vec::new(),
+            notices: script.notices,
         };
     }
     let rows = script
@@ -279,5 +293,7 @@ fn script_query_result(script: ScriptResult) -> QueryResult {
         rows,
         total_rows: script.total_rows,
         rolled_back: script.rolled_back,
+        column_types: Vec::new(),
+        notices: script.notices,
     }
 }

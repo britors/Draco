@@ -774,3 +774,67 @@ async fn table_data_is_sorted_and_filtered_by_the_server() {
     cleanup.expect("drop the fixture");
     removed.expect("remove the temporary connection");
 }
+
+#[tokio::test]
+#[ignore]
+async fn editor_results_carry_column_types_and_server_notices() {
+    let password = secrets::get_password(&env("DRACO_TEST_CONN_ID"))
+        .await
+        .expect("source password available in Secret Service");
+    let id = format!("draco-live-notices-{}", std::process::id());
+    let app = Application::new();
+    let scenario = AssertUnwindSafe(async {
+        app.save_connection(live_input(&id, "Live notices", false))
+            .await
+            .expect("save connection");
+        app.connect(&id, &password, 30_000, None, None)
+            .await
+            .expect("connect");
+        let typed = app
+            .execute_query(
+                &id,
+                "SELECT 1 AS a, 2::numeric(8,2) AS b, ARRAY['x'] AS c, now() AS d WHERE false",
+            )
+            .await
+            .expect("typed query");
+        assert_eq!(
+            typed.column_types,
+            ["integer", "numeric", "text[]", "timestamp with time zone"]
+        );
+        assert!(typed.notices.is_empty());
+
+        let raise = |text: &str| {
+            format!(
+                "DO $$ BEGIN RAISE NOTICE '{text}' USING HINT = 'dica'; RAISE WARNING 'w'; END $$"
+            )
+        };
+        // Sessions running at the same time never mix their messages.
+        let (first, second) = (raise("first"), raise("second"));
+        let (first, second) = tokio::join!(
+            app.execute_query(&id, &first),
+            app.execute_script(&id, &second)
+        );
+        for (result, text) in [(first, "first"), (second, "second")] {
+            let notices = result.expect("notices").notices;
+            assert_eq!(notices.len(), 2, "{notices:?}");
+            assert_eq!(notices[0].message, text);
+            assert_eq!(notices[0].hint.as_deref(), Some("dica"));
+        }
+        let quiet = app.execute_query(&id, "SELECT 1").await.expect("quiet");
+        assert!(quiet.notices.is_empty(), "an earlier message came back");
+        let flood = app
+            .execute_query(
+                &id,
+                "DO $$ BEGIN FOR i IN 1..2000 LOOP RAISE NOTICE '%', i; END LOOP; END $$",
+            )
+            .await
+            .expect("flood");
+        assert_eq!(flood.notices.len(), 500);
+    })
+    .catch_unwind()
+    .await;
+    let _ = app.delete_connection(&id).await;
+    if let Err(panic) = scenario {
+        std::panic::resume_unwind(panic);
+    }
+}

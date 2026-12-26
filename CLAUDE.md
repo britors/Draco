@@ -152,6 +152,10 @@ cancelar outra query concorrente da mesma conexão.
   backend: checagem de atualização e provedores do Assistente. O provedor compatível
   com OpenAI tem destino escolhido pelo usuário: `https://`, ou `http://` só no loopback,
   sem seguir redirecionamentos (`assistant::normalize_base_url`).
+- "Executar consulta" roda a seleção ou o comando sob o cursor (`sql-statement.js`). A divisão em
+  comandos fica em `splitSqlStatements` e nunca pode separar um trecho interno de um comando
+  (aspas, `$$`, parênteses, `BEGIN ATOMIC`), porque ele rodaria sozinho.
+- Avisos do servidor (`NOTICE`) são guardados por sessão do pool em `postgres/notices.rs`.
 - Módulos testáveis isoladamente vivem em arquivos como `sql-highlight.js`,
   `sql-autocomplete.js`, `virtual-list.js` e `result-export.js`.
 

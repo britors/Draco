@@ -1,6 +1,10 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
+mod sql_files;
+
+use sql_files::{SqlFileView, SqlFiles};
 use std::path::{Component, Path, PathBuf};
+use std::sync::Arc;
 use std::{fs, io};
 
 use draco_app::{
@@ -1301,6 +1305,97 @@ async fn choose_programming_workspace() -> Option<String> {
     .flatten()
 }
 
+fn sql_file_error(error: sql_files::SqlFileError) -> CommandError {
+    use sql_files::SqlFileError;
+    let (key, message) = match error {
+        SqlFileError::TooLarge => ("error.sqlFile.tooLarge", "The file is larger than 10 MB"),
+        SqlFileError::NotUtf8 => ("error.sqlFile.notUtf8", "The file is not UTF-8 text"),
+        SqlFileError::Changed => (
+            "error.sqlFile.changed",
+            "Another program changed the file since it was opened",
+        ),
+        SqlFileError::Io(error) => match error.kind() {
+            io::ErrorKind::NotFound => ("error.sqlFile.notFound", "The file no longer exists"),
+            io::ErrorKind::PermissionDenied => (
+                "error.sqlFile.denied",
+                "The system denied access to the file",
+            ),
+            _ => ("error.sqlFile.io", "The file could not be read or written"),
+        },
+    };
+    CommandError {
+        code: "filesystem_error",
+        key: Some(key),
+        params: std::collections::BTreeMap::new(),
+        message: message.to_string(),
+    }
+}
+
+fn file_picker_unavailable() -> CommandError {
+    CommandError {
+        code: "operation_error",
+        key: Some("error.file_picker_unavailable"),
+        params: std::collections::BTreeMap::new(),
+        message: "The native file picker could not be opened".to_string(),
+    }
+}
+
+/// Opens a SQL file chosen in the native dialog; `None` when the user gave up.
+#[tauri::command]
+async fn open_sql_file(
+    files: State<'_, Arc<SqlFiles>>,
+) -> Result<Option<SqlFileView>, CommandError> {
+    let files = files.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        rfd::FileDialog::new()
+            .set_title("Open SQL file")
+            .add_filter("SQL", &["sql"])
+            .add_filter("*", &["*"])
+            .pick_file()
+            .map(|path| files.open(path).map_err(sql_file_error))
+            .transpose()
+    })
+    .await
+    .map_err(|_| file_picker_unavailable())?
+}
+
+/// Saves the editor to `file_id`, a file opened or saved before, or to one chosen in the native
+/// dialog; `None` when the user gave up.
+#[tauri::command]
+async fn save_sql_file(
+    files: State<'_, Arc<SqlFiles>>,
+    content: String,
+    file_id: Option<u64>,
+    suggested_name: Option<String>,
+) -> Result<Option<SqlFileView>, CommandError> {
+    let files = files.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        if let Some(file_id) = file_id {
+            if let Some(saved) = files.save(file_id, &content).map_err(sql_file_error)? {
+                return Ok(Some(saved));
+            }
+        }
+        let name = suggested_name
+            .as_deref()
+            .and_then(|name| Path::new(name).file_name())
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "query.sql".to_string());
+        rfd::FileDialog::new()
+            .set_title("Save SQL file")
+            .add_filter("SQL", &["sql"])
+            .set_file_name(name)
+            .save_file()
+            .map(|path| {
+                files
+                    .save_as(sql_files::with_sql_extension(path), &content)
+                    .map_err(sql_file_error)
+            })
+            .transpose()
+    })
+    .await
+    .map_err(|_| file_picker_unavailable())?
+}
+
 #[tauri::command]
 fn save_programming_file(
     workspace: String,
@@ -1569,8 +1664,11 @@ fn builder() -> tauri::Builder<tauri::Wry> {
     tauri::Builder::default()
         .plugin(tauri_plugin_notification::init())
         .manage(Application::new())
+        .manage(Arc::new(SqlFiles::default()))
         .invoke_handler(tauri::generate_handler![
             health,
+            open_sql_file,
+            save_sql_file,
             operation_finished,
             preferences,
             save_preferences,

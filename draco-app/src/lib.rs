@@ -22,6 +22,7 @@ use draco_core::manager::{ConnectionManager, ConnectionStatus};
 use draco_core::postgres::backup::{
     DumpFormat, DumpOptions, RestoreOptions, ToolConnection, ToolEvent,
 };
+pub use draco_core::postgres::notices::ServerNotice;
 pub use draco_core::postgres::queries::{
     ReplicaRow, ReplicationSlotRow, ReplicationStatus, StandbyStatus,
 };
@@ -697,6 +698,10 @@ pub struct QueryResult {
     pub total_rows: u64,
     /// The SQL left a transaction open, so its changes were rolled back.
     pub rolled_back: bool,
+    /// Type of each column; empty when unknown, as for scripts.
+    pub column_types: Vec<String>,
+    /// What the server said while the SQL ran (`RAISE NOTICE`, warnings).
+    pub notices: Vec<ServerNotice>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1766,6 +1771,8 @@ impl Application {
             duration_ms: started.elapsed().as_millis() as u64,
             total_rows: result.total_rows,
             rolled_back: false,
+            column_types: Vec::new(),
+            notices: Vec::new(),
         })
     }
 
@@ -2528,6 +2535,8 @@ impl Application {
             duration_ms: duration_ms as u64,
             total_rows: result.total_rows,
             rolled_back: result.rolled_back,
+            column_types: result.column_types,
+            notices: result.notices,
         })
     }
 
@@ -2575,6 +2584,8 @@ impl Application {
             duration_ms: duration_ms as u64,
             total_rows: 1,
             rolled_back: false,
+            column_types: Vec::new(),
+            notices: Vec::new(),
         })
     }
 
