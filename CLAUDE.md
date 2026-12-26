@@ -143,7 +143,9 @@ cancelar outra query concorrente da mesma conexão.
 ## Regras do frontend oficial
 
 - Alterar primeiro os tokens em `frontend/dist/styles.css`; temas claro/escuro
-  e as cinco cores de destaque dependem deles.
+  e as cinco cores de destaque dependem deles. Nenhuma regra usa cor fixa.
+- A barra superior mostra a conexão do que está na tela; cada aba SQL guarda a
+  própria conexão e a seleção da árvore nunca muda onde ela executa.
 - Manter estados explícitos de loading, vazio, sucesso e erro, navegação por
   teclado e foco visível.
 - O frontend usa o global Tauri (`window.__TAURI__`) e somente comandos

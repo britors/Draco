@@ -58,7 +58,7 @@ const currentWindow = window.__TAURI__?.window?.getCurrentWindow?.();
 const t = createTranslator(resolveLocale(navigator.languages?.length ? navigator.languages : [navigator.language]));
 document.documentElement.lang = t.locale;
 applyTranslations(document, t);
-const state = { connections: [], databases: {}, selectedConnectionId: null, selectedSchema: null, explorerFilter: '', explorerFilterRequest: 0, explorerConnectionRequest: 0, lastTested: null, result: null, currentQueryId: null, currentQueryOperationId: null, cancelRequested: false, currentOperationId: null, preferences: { version: '2.3.0', theme: 'dark', accent: 'coral', check_updates_on_startup: true, programming_workspace: null, notify_long_operations: true }, releaseUrl: '', queryTabs: [{ id: 1, label: t('query.tabLabel', { number: 1 }), sql: '' }], currentQueryTabId: 1 };
+const state = { view: 'connections', objectTabs: [], connections: [], databases: {}, selectedConnectionId: null, selectedSchema: null, explorerFilter: '', explorerFilterRequest: 0, explorerConnectionRequest: 0, lastTested: null, result: null, currentQueryId: null, currentQueryOperationId: null, cancelRequested: false, currentOperationId: null, preferences: { version: '2.3.0', theme: 'dark', accent: 'coral', check_updates_on_startup: true, programming_workspace: null, notify_long_operations: true }, releaseUrl: '', queryTabs: [{ id: 1, label: t('query.tabLabel', { number: 1 }), sql: '' }], currentQueryTabId: 1 };
 let dialogResolver = null;
 let aiReviewRequest = null;
 let aiReviewReturnFocus = null;
@@ -72,13 +72,7 @@ const ASSISTANT_BACK_LABELS = { query: t('assistant.backToSqlEditor'), programmi
 
 const PIX_KEY = 'britors@live.com';
 const PIX_COPY_AND_PASTE = '00020126380014BR.GOV.BCB.PIX0116britors@live.com5204000053039865802BR5906BRITOR6009SAO PAULO62070503***63044B68';
-const ACCENTS = {
-  coral: ['#d96558', '#ffb09a', '217, 101, 88'],
-  blue: ['#507bd8', '#a9c4ff', '80, 123, 216'],
-  green: ['#3f9f72', '#98e0b7', '63, 159, 114'],
-  purple: ['#8a62d1', '#cdb4ff', '138, 98, 209'],
-  amber: ['#c48932', '#f2c879', '196, 137, 50'],
-};
+const ACCENTS = ['coral', 'blue', 'green', 'purple', 'amber'];
 
 const byId = (id) => document.getElementById(id);
 const value = (id) => byId(id).value.trim();
@@ -88,12 +82,8 @@ const numberOrNull = (id) => value(id) ? Number(value(id)) : null;
 
 function applyAppearance(preferences) {
   const root = document.documentElement;
-  const accent = ACCENTS[preferences.accent] || ACCENTS.coral;
   root.dataset.theme = preferences.theme === 'light' ? 'light' : 'dark';
-  root.dataset.accent = ACCENTS[preferences.accent] ? preferences.accent : 'coral';
-  root.style.setProperty('--color-action', accent[0]);
-  root.style.setProperty('--color-action-soft', accent[1]);
-  root.style.setProperty('--focus-ring', `0 0 0 3px rgba(${accent[2]}, .22)`);
+  root.dataset.accent = ACCENTS.includes(preferences.accent) ? preferences.accent : 'coral';
   document.querySelector('meta[name="color-scheme"]')?.setAttribute('content', root.dataset.theme);
 }
 
@@ -435,6 +425,19 @@ function syncEditorHighlight() {
   overlay.innerHTML = highlighted.html;
   overlay.scrollTop = editor.scrollTop;
   overlay.scrollLeft = editor.scrollLeft;
+  syncEditorLines();
+}
+
+let editorLineCount = 1;
+
+function syncEditorLines() {
+  const lines = byId('sql-editor-lines');
+  const count = byId('sql-editor').value.split('\n').length;
+  if (count !== editorLineCount) {
+    editorLineCount = count;
+    lines.textContent = Array.from({ length: count }, (_, index) => index + 1).join('\n');
+  }
+  lines.scrollTop = byId('sql-editor').scrollTop;
 }
 
 function setEditorValue(text, cursor = 0) {
@@ -527,7 +530,7 @@ function caretPixelPosition(textarea, offset) {
   }
   mirror.style.position = 'absolute';
   mirror.style.visibility = 'hidden';
-  mirror.style.whiteSpace = 'pre-wrap';
+  mirror.style.whiteSpace = style.whiteSpace;
   mirror.style.wordWrap = 'break-word';
   mirror.style.top = '0';
   mirror.style.left = '-9999px';
@@ -586,9 +589,66 @@ async function updateProgrammingAutocomplete() {
   await updateAutocompleteFor(byId('programming-editor'), byId('programming-sql-autocomplete'), programmingEditorTarget?.id);
 }
 
+function currentQueryTab() {
+  return state.queryTabs.find((item) => item.id === state.currentQueryTabId);
+}
+
 function saveCurrentQueryTab() {
-  const tab = state.queryTabs.find((item) => item.id === state.currentQueryTabId);
-  if (tab) { tab.sql = byId('sql-editor').value; tab.cursor = byId('sql-editor').selectionStart; }
+  const tab = currentQueryTab();
+  if (!tab) return;
+  tab.sql = byId('sql-editor').value;
+  tab.cursor = byId('sql-editor').selectionStart;
+  // Keeps the connection of a closed session, so the tab gets it back after reconnecting.
+  tab.connectionId = byId('query-connection').value || tab.connectionId;
+}
+
+function hasUnsavedSql(tab) {
+  return Boolean(tab.sql.trim()) && tab.sql !== tab.savedSql;
+}
+
+function markUnsavedSql() {
+  saveCurrentQueryTab();
+  byId('query-tabs').querySelector('[data-current-query]')?.classList.toggle('unsaved', hasUnsavedSql(currentQueryTab()));
+}
+
+function icon(name) {
+  const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  svg.setAttribute('class', 'icon');
+  svg.setAttribute('aria-hidden', 'true');
+  const use = document.createElementNS('http://www.w3.org/2000/svg', 'use');
+  use.setAttribute('href', `#icon-${name}`);
+  svg.append(use);
+  return svg;
+}
+
+function documentTab({ label, title, iconName, selected, onSelect, onClose }) {
+  const wrap = document.createElement('div');
+  wrap.className = 'query-tab-wrap';
+  wrap.classList.toggle('active', selected);
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.className = 'query-tab';
+  button.role = 'tab';
+  button.ariaSelected = String(selected);
+  const text = document.createElement('span');
+  text.textContent = label;
+  button.append(icon(iconName), text);
+  button.title = title;
+  button.addEventListener('click', onSelect);
+  const close = document.createElement('button');
+  close.type = 'button';
+  close.className = 'query-tab-close';
+  close.textContent = '×';
+  close.title = t('query.tabClose', { label });
+  close.setAttribute('aria-label', close.title);
+  close.addEventListener('click', (event) => { event.stopPropagation(); onClose(); });
+  wrap.append(button, close);
+  return { wrap, button };
+}
+
+function showSqlEditor() {
+  if (state.view !== 'query') switchView('query');
+  showQueryWorkspaceSection('editor');
 }
 
 function renderQueryTabs() {
@@ -596,37 +656,56 @@ function renderQueryTabs() {
   if (!tabs) return;
   tabs.replaceChildren();
   for (const tab of state.queryTabs) {
-    const wrap = document.createElement('div');
-    wrap.className = 'query-tab-wrap';
-    const selected = tab.id === state.currentQueryTabId;
-    wrap.classList.toggle('active', selected);
-    const button = document.createElement('button');
-    button.type = 'button';
-    button.className = 'query-tab';
-    button.role = 'tab';
-    button.ariaSelected = String(selected);
-    button.textContent = tab.label;
-    button.title = t('query.tabRenameHint');
-    button.addEventListener('click', () => selectQueryTab(tab.id));
+    const current = tab.id === state.currentQueryTabId;
+    const { wrap, button } = documentTab({
+      label: tab.label, title: t('query.tabRenameHint'), iconName: 'query', selected: current && state.view === 'query',
+      onSelect: () => { showSqlEditor(); selectQueryTab(tab.id); }, onClose: () => closeQueryTab(tab.id),
+    });
     button.addEventListener('dblclick', (event) => { event.preventDefault(); void renameQueryTab(tab.id); });
-    const close = document.createElement('button');
-    close.type = 'button';
-    close.className = 'query-tab-close';
-    close.textContent = '×';
-    close.title = t('query.tabClose', { label: tab.label });
-    close.setAttribute('aria-label', close.title);
-    close.addEventListener('click', (event) => { event.stopPropagation(); closeQueryTab(tab.id); });
-    wrap.append(button, close);
+    if (current) wrap.dataset.currentQuery = '';
+    wrap.classList.toggle('unsaved', hasUnsavedSql(tab));
+    tabs.append(wrap);
+  }
+  for (const tab of state.objectTabs) {
+    const selected = state.view === 'explorer' && isShownObject(tab);
+    const { wrap } = documentTab({
+      label: tab.table, title: `${tab.schema}.${tab.table} · ${connectionById(tab.id)?.label || ''}`, iconName: 'table', selected,
+      onSelect: () => { if (selected) return; if (isShownObject(tab)) switchView('explorer'); else void openTable(tab.id, tab.schema, tab.table, tab.kind); },
+      onClose: () => closeObjectTab(tab),
+    });
     tabs.append(wrap);
   }
   const add = document.createElement('button');
   add.type = 'button';
   add.className = 'query-tab-new';
-  add.textContent = '+';
   add.title = t('query.newTab');
   add.setAttribute('aria-label', t('query.newTab'));
-  add.addEventListener('click', newQueryTab);
+  add.append(icon('plus'));
+  add.addEventListener('click', () => { showSqlEditor(); newQueryTab(); });
   tabs.append(add);
+}
+
+function isShownObject({ id, schema, table }) {
+  return Boolean(explorerDetail) && explorerDetail.id === id && explorerDetail.schema === schema && explorerDetail.table === table;
+}
+
+function rememberObjectTab(id, schema, table, kind) {
+  if (!state.objectTabs.some((tab) => tab.id === id && tab.schema === schema && tab.table === table)) state.objectTabs.push({ id, schema, table, kind });
+}
+
+function closeObjectTab(tab) {
+  const index = state.objectTabs.indexOf(tab);
+  if (index === -1) return;
+  state.objectTabs.splice(index, 1);
+  if (isShownObject(tab)) {
+    const next = state.objectTabs[Math.max(0, index - 1)];
+    clearExplorerDetail(t('explorer.chooseObject'), t('explorer.chooseObjectHint'));
+    if (state.view === 'explorer') {
+      if (next) { void openTable(next.id, next.schema, next.table, next.kind); return; }
+      switchView('query');
+    }
+  }
+  renderQueryTabs();
 }
 
 function selectQueryTab(id) {
@@ -635,14 +714,22 @@ function selectQueryTab(id) {
   if (!tab) return;
   state.currentQueryTabId = id;
   setEditorValue(tab.sql, tab.cursor);
+  useQueryTabConnection(tab);
   renderQueryTabs();
   byId('sql-editor').focus();
+}
+
+// Each tab runs on its own connection; a closed session leaves the tab without one.
+function useQueryTabConnection(tab) {
+  const select = byId('query-connection');
+  select.value = isConnected(tab.connectionId) ? tab.connectionId : '';
+  syncConnectionMarkers();
 }
 
 function newQueryTab() {
   saveCurrentQueryTab();
   const next = Math.max(...state.queryTabs.map((item) => item.id), 0) + 1;
-  state.queryTabs.push({ id: next, label: t('query.tabLabel', { number: next }), sql: '' });
+  state.queryTabs.push({ id: next, label: t('query.tabLabel', { number: next }), sql: '', connectionId: byId('query-connection').value });
   state.currentQueryTabId = next;
   setEditorValue('');
   renderQueryTabs();
@@ -664,6 +751,7 @@ function closeQueryTab(id) {
     const next = state.queryTabs[Math.max(0, index - 1)];
     state.currentQueryTabId = next.id;
     setEditorValue(next.sql, next.cursor);
+    useQueryTabConnection(next);
   }
   renderQueryTabs();
 }
@@ -685,6 +773,7 @@ function openSqlInNewTab(sql, connectionId, label = null) {
   const firstLine = sql.split(/\r?\n/, 1)[0].trim();
   if (tab) {
     tab.sql = sql;
+    tab.connectionId = connectionId;
     tab.label = label || (firstLine.length > 28 ? `${firstLine.slice(0, 28)}…` : firstLine || tab.label);
   }
   setEditorValue(sql);
@@ -700,7 +789,7 @@ async function openSqlFile() {
     const current = state.queryTabs.find((item) => item.id === state.currentQueryTabId);
     if (current?.sql.trim() || current?.fileId) openSqlInNewTab(file.content, byId('query-connection').value, file.name);
     const tab = state.queryTabs.find((item) => item.id === state.currentQueryTabId);
-    tab.sql = file.content; tab.label = file.name; tab.fileId = file.file_id;
+    tab.sql = file.content; tab.label = file.name; tab.fileId = file.file_id; tab.savedSql = file.content;
     setEditorValue(file.content);
     renderQueryTabs();
     byId('query-status').textContent = t('sqlFile.opened', { name: file.name });
@@ -717,7 +806,7 @@ async function saveSqlFile(chooseName = false) {
   try {
     const file = await invoke('save_sql_file', { content: tab.sql, fileId: chooseName ? null : tab.fileId ?? null, suggestedName: tab.fileId ? tab.label : null });
     if (!file) return;
-    tab.label = file.name; tab.fileId = file.file_id;
+    tab.label = file.name; tab.fileId = file.file_id; tab.savedSql = tab.sql;
     renderQueryTabs();
     byId('query-status').textContent = t('sqlFile.saved', { name: file.name });
   } catch (error) {
@@ -865,6 +954,76 @@ function syncConnectionMarkers() {
   const queryConnection = connectionById(byId('query-connection').value);
   editor.dataset.environment = queryConnection?.environment || '';
   editor.toggleAttribute('data-read-only', Boolean(queryConnection?.read_only));
+  renderActiveConnection();
+}
+
+const SCREEN_CONNECTIONS = { query: 'query-connection', dashboard: 'dashboard-connection', programming: 'programming-connection', admin: 'admin-connection', assistant: 'assistant-connection' };
+
+function isConnected(id) {
+  return connectionById(id)?.state === 'connected';
+}
+
+// The top bar always names the connection of what is on screen, never only the tree selection.
+function shownConnectionId() {
+  const select = SCREEN_CONNECTIONS[state.view];
+  if (select) return byId(select).value;
+  if (state.view === 'explorer' && explorerDetail) return explorerDetail.id;
+  return isConnected(state.selectedConnectionId) ? state.selectedConnectionId : '';
+}
+
+function renderActiveConnection() {
+  const connection = connectionById(shownConnectionId());
+  byId('active-connection-name').textContent = connection ? connectionOptionName(connection) : t('switcher.none');
+  byId('active-connection-badges').replaceChildren(...connectionBadges(connection));
+  document.body.dataset.environment = connection?.environment || '';
+  byId('status-connection').textContent = connection ? `${connection.user}@${connection.host}:${connection.port}/${connection.database}${connection.ssh_enabled ? ' · SSH' : ''}` : '';
+  byId('status-write-mode').textContent = !connection ? '' : t(connection.read_only ? 'status.writesBlocked' : connection.environment === 'production' ? 'status.writesConfirmed' : 'status.writesAllowed');
+}
+
+function connectionOptionName(connection) {
+  return connection.parent_id ? connection.label : `${connection.label} / ${connection.database}`;
+}
+
+function setScreenConnection(selectId, id) {
+  const select = byId(selectId);
+  if (select.disabled || select.value === id || !isConnected(id)) return;
+  select.value = id;
+  select.dispatchEvent(new Event('change'));
+}
+
+// Screens other than the SQL editor follow the connection of the screen the user came from.
+function carryConnection(view, id) {
+  const selectId = SCREEN_CONNECTIONS[view];
+  if (!selectId || !isConnected(id)) return;
+  if (view === 'query' && byId(selectId).value) return;
+  if (view === 'programming' && !byId('programming-editor-screen').hidden) return;
+  byId(selectId).value = id;
+  if (view === 'query') currentQueryTab().connectionId = id;
+  if (view === 'admin') setScreenConnection('backup-connection', id);
+}
+
+async function chooseConnection(id) {
+  if (!isConnected(id)) {
+    await connect(id, true);
+    if (!isConnected(id)) { await showAlert(connectionById(id)?.error || t('connections.connectionFailed'), t('explorer.connectFailedTitle')); return; }
+  }
+  const selectId = SCREEN_CONNECTIONS[state.view];
+  if (selectId) setScreenConnection(selectId, id);
+  if (state.view === 'admin') setScreenConnection('backup-connection', id);
+  if (state.view === 'explorer' && explorerDetail && explorerDetail.id !== id) clearExplorerDetail(t('explorer.chooseObject'), t('explorer.chooseObjectHint'));
+  await selectExplorerSession(id);
+  syncConnectionMarkers();
+}
+
+function openConnectionSwitcher() {
+  const button = byId('connection-switcher');
+  const bounds = button.getBoundingClientRect();
+  const shown = shownConnectionId();
+  const items = state.connections.map((connection) => ({
+    label: [`${connection.id === shown ? '✓ ' : ''}${connectionOptionName(connection)}`, connection.environment && t(`environment.${connection.environment}`), connection.read_only && t('environment.readOnly'), !isConnected(connection.id) && t('switcher.connect')].filter(Boolean).join(' · '),
+    action: () => void chooseConnection(connection.id),
+  }));
+  openContextMenu({ x: bounds.left, y: bounds.bottom + 6, label: t('switcher.title'), items: [...items, ...(items.length ? [null] : []), { label: t('switcher.manage'), action: () => switchView('connections') }], returnFocus: button });
 }
 
 function connectionRequest() {
@@ -1023,10 +1182,12 @@ async function refreshConnections() {
     byId('explorer-status').textContent = '';
     updateExplorerObjectActions();
   }
+  state.objectTabs = state.objectTabs.filter((tab) => isConnected(tab.id));
   renderConnections();
   renderExplorerConnections();
   renderQueryConnections();
   renderAdvancedConnections();
+  renderQueryTabs();
 }
 
 // Only failures the user can fix in the form are detailed; the rest keeps the generic message.
@@ -1049,8 +1210,10 @@ async function connect(id, stay = false) {
     renderExplorerConnections();
     renderQueryConnections();
     renderAdvancedConnections();
+    if (!byId('query-connection').value) carryConnection('query', id);
     byId('dashboard-connection').value = id; syncConnectionMarkers();
     if (!stay) switchView('dashboard');
+    if (!stay) void openExplorer(id);
   } catch (error) {
     connection.state = 'error';
     connection.error = connectionErrorMessage(error, 'connections.connectionFailed');
@@ -1446,10 +1609,11 @@ function selectExplorerSchema(id, schema) {
   if (changed) ++state.explorerConnectionRequest;
   state.selectedConnectionId = id;
   state.selectedSchema = schema;
-  byId('explorer-status').textContent = connectionById(id)?.label || '';
+  byId('explorer-status').textContent = '';
   byId('open-erd').disabled = !schema;
   updateExplorerObjectActions();
   if (changed) renderExplorerConnections();
+  renderActiveConnection();
 }
 
 // The list is an addition to the Explorer: when it cannot be read, the connection's own database
@@ -1478,7 +1642,7 @@ async function openDatabase(id, database) {
     return session.id;
   } catch (error) {
     if (request !== state.explorerConnectionRequest) return null;
-    byId('explorer-status').textContent = connectionById(state.selectedConnectionId)?.label || '';
+    byId('explorer-status').textContent = '';
     await showAlert(connectionErrorMessage(error, 'explorer.openDatabaseFailedHint'), t('explorer.openDatabaseFailed', { name: database }));
     return null;
   }
@@ -1486,7 +1650,7 @@ async function openDatabase(id, database) {
 
 function renderQueryConnections() {
   const select = byId('query-connection');
-  const selected = select.value;
+  const selected = select.value || currentQueryTab()?.connectionId;
   select.replaceChildren();
   const placeholder = document.createElement('option');
   placeholder.value = '';
@@ -2021,7 +2185,7 @@ async function openProgrammingFromExplorer(id, schema, object) {
   state.selectedConnectionId = id;
   state.selectedSchema = schema;
   byId('programming-connection').value = id; syncConnectionMarkers();
-  switchView('programming');
+  switchView('programming', id);
   await loadProgrammingSchemas(id);
   byId('programming-schema').value = schema;
   await loadProgrammingObjects(id, schema);
@@ -2039,7 +2203,7 @@ async function newProgrammingFromExplorer(kind) {
   state.selectedConnectionId = id;
   state.selectedSchema = schema;
   byId('programming-connection').value = id; syncConnectionMarkers();
-  switchView('programming');
+  switchView('programming', id);
   await loadProgrammingSchemas(id);
   byId('programming-schema').value = schema;
   await newProgrammingDefinition(kind);
@@ -2588,7 +2752,7 @@ async function loadProgrammingLocalFiles() {
     for (const file of files) {
       const row = document.createElement('div'); row.className = 'programming-local-file';
       const label = document.createElement('span'); label.textContent = file;
-      const open = document.createElement('button'); open.className = 'button small'; open.type = 'button'; open.innerHTML = '<span class="button-icon" aria-hidden="true">▣</span>Open';
+      const open = document.createElement('button'); open.className = 'button small'; open.type = 'button'; open.innerHTML = 'Open';
       open.addEventListener('click', () => void openProgrammingLocalFile(file));
       row.append(label, open); list.append(row);
     }
@@ -3380,6 +3544,7 @@ function tableDataPanel(id, schema, table, { importable = false } = {}) {
     const cell = document.createElement('th'); cell.scope = 'col';
     const direction = sort?.column === column ? (sort.descending ? 'descending' : 'ascending') : 'none';
     cell.setAttribute('aria-sort', direction);
+    if (NUMERIC_TYPE.test(type || '')) cell.dataset.numeric = '';
     const button = document.createElement('button'); button.type = 'button'; button.className = 'table-sort-button'; button.title = t('table.sortBy', { column });
     const name = document.createElement('span'); name.textContent = `${column}${{ ascending: ' ▲', descending: ' ▼', none: '' }[direction]}`;
     const detail = document.createElement('small'); detail.textContent = `${isKey ? '[PK] ' : ''}${type || ''}`;
@@ -3420,6 +3585,7 @@ function tableDataPanel(id, schema, table, { importable = false } = {}) {
         const tr = document.createElement('tr');
         for (const column of columns) {
           const td = document.createElement('td');
+          if (NUMERIC_TYPE.test(result.column_types?.[columns.indexOf(column)] || '')) td.dataset.numeric = '';
           if (editable) {
             td.className = 'editable-table-cell';
             const edit = document.createElement('button'); edit.className = 'table-cell-button'; edit.type = 'button'; edit.textContent = formatTableCell(row[column]); edit.title = t('table.editNamed', { name: column });
@@ -4116,10 +4282,11 @@ function markExplorerDetail() {
 async function openTable(id, schema, table, kind = 'table') {
   const request = ++explorerDetailRequest;
   explorerDetail = { id, schema, table };
+  rememberObjectTab(id, schema, table, kind);
   switchView('explorer');
   markExplorerDetail();
   byId('detail-empty').hidden = true; byId('detail-panel').hidden = false; byId('explorer-detail').scrollTop = 0;
-  byId('detail-title').textContent = table; byId('detail-title').append(...connectionBadges(connectionById(id))); byId('detail-eyebrow').textContent = `${schema.toUpperCase()} · ${kind === 'view' ? t('table.viewDetailEyebrow') : t('table.tableDetailEyebrow')}`; byId('detail-summary').textContent = t('erd.loading');
+  byId('detail-title').textContent = table; byId('detail-title').append(...connectionBadges(connectionById(id))); byId('detail-eyebrow').textContent = `${schema} · ${kind === 'view' ? t('table.viewDetailEyebrow') : t('table.tableDetailEyebrow')}`; byId('detail-summary').textContent = t('erd.loading');
   const content = byId('detail-content'); content.replaceChildren(errorState(t('table.loadingTableDetail'), ''));
   try {
     const payload = await invoke('table_detail', { id, schema, table });
@@ -4232,6 +4399,7 @@ let resultVirtualCleanup = null;
 function buildResultHeader(column, index, columnElement, type = '') {
   const cell = document.createElement('th');
   cell.className = 'result-column-header';
+  cell.classList.toggle('numeric', NUMERIC_TYPE.test(type));
   const label = document.createElement('span');
   label.textContent = column;
   const resizer = document.createElement('span');
@@ -4289,17 +4457,20 @@ function buildResultHeader(column, index, columnElement, type = '') {
   return cell;
 }
 
+const NUMERIC_TYPE = /^(?:smallint|integer|bigint|numeric|real|double precision|int[248]|float[48]|money|oid)\b/;
+
 function buildResultRow(result, rowIndex) {
   const row = result.rows[rowIndex];
   const tr = document.createElement('tr');
   tr.dataset.rowIndex = String(rowIndex);
   if (rowIndex % 2 === 1) tr.classList.add('result-row-alt');
-  for (const column of result.columns) {
+  for (const [index, column] of result.columns.entries()) {
     const cell = document.createElement('td');
     const current = row[column];
     if (current === null || current === undefined) { cell.textContent = 'NULL'; cell.className = 'null'; }
     else if (typeof current === 'object') cell.textContent = JSON.stringify(current);
     else cell.textContent = String(current);
+    if (NUMERIC_TYPE.test(result.column_types?.[index] || '')) cell.classList.add('numeric');
     tr.append(cell);
   }
   const actionCell = document.createElement('td');
@@ -4357,8 +4528,10 @@ function renderVirtualizedRows(tbody, result, columnCount) {
     frame = requestAnimationFrame(() => { frame = null; update(); });
   };
   grid.addEventListener('scroll', onScroll);
+  const resized = new ResizeObserver(onScroll);
+  resized.observe(grid);
   update();
-  return () => grid.removeEventListener('scroll', onScroll);
+  return () => { grid.removeEventListener('scroll', onScroll); resized.disconnect(); };
 }
 
 function resultWarnings(result) {
@@ -4931,14 +5104,14 @@ function openBackupForConnection(id) {
   for (const select of ['admin-connection', 'backup-connection']) byId(select).value = id;
   byId('backup-connection').dispatchEvent(new Event('change'));
   syncConnectionMarkers();
-  switchView('admin');
+  switchView('admin', id);
   showAdminWorkspaceSection('backup');
 }
 
 function openAdminForConnection(id) {
   state.selectedConnectionId = id;
   byId('admin-connection').value = id; syncConnectionMarkers();
-  switchView('admin');
+  switchView('admin', id);
   showAdminWorkspaceSection('administration');
 }
 
@@ -5109,7 +5282,7 @@ async function openExplorer(id) {
     renderExplorerRetry(id, t('explorer.connectFailedTitle'), current?.error || t('explorer.connectFailedHint'));
     return;
   }
-  byId('explorer-status').textContent = current.label;
+  byId('explorer-status').textContent = '';
   updateExplorerObjectActions();
   void loadExplorerDatabases(current.parent_id || current.id);
   tree.replaceChildren();
@@ -5141,7 +5314,8 @@ async function openExplorer(id) {
   }
 }
 
-function switchView(name) {
+function switchView(name, connectionId = shownConnectionId()) {
+  state.view = name;
   for (const button of document.querySelectorAll('[data-view]')) {
     const active = button.dataset.view === name;
     button.classList.toggle('active', active);
@@ -5149,6 +5323,11 @@ function switchView(name) {
   }
   for (const view of ['connections', 'explorer', 'programming', 'dashboard', 'admin', 'assistant', 'query', 'preferences', 'erd']) byId(`view-${view}`).hidden = view !== name;
   byId('page-title').textContent = t(`nav.${name}`);
+  carryConnection(name, connectionId);
+  syncConnectionMarkers();
+  byId('document-bar').hidden = !['query', 'explorer', 'erd'].includes(name);
+  byId('query-workspace-nav').hidden = name !== 'query';
+  renderQueryTabs();
   if (name === 'explorer') renderExplorerConnections();
   if (name === 'programming') openProgramming();
   if (name === 'dashboard') loadDashboard(byId('dashboard-connection').value);
@@ -5187,6 +5366,7 @@ async function renderCommandPalette(filter = '') {
     item.addEventListener('click', () => {
       closeCommandPalette();
       if (view === 'assistant') { assistantReturnView = null; byId('assistant-back').hidden = true; }
+      if (view === 'explorer') { showObjectPane(true); byId('explorer-filter').focus(); return; }
       switchView(view);
       if (querySection) showQueryWorkspaceSection(querySection);
       if (adminSection) showAdminWorkspaceSection(adminSection);
@@ -5216,13 +5396,25 @@ async function renderCommandPalette(filter = '') {
       item.addEventListener('click', () => {
         closeCommandPalette();
         if (result.table) openTable(state.selectedConnectionId, result.schema, result.table, result.kind === 'view' ? 'view' : 'table');
-        else switchView('explorer');
+        else showObjectPane(true);
       });
       list.append(item);
     }
   } catch (error) {
     if (request === commandSearchRequest) { loading.replaceChildren(); loading.append(errorState(t('palette.databaseSearchUnavailable'), t('palette.reconnectAndTryAgain'))); }
   }
+}
+
+function moveCommandSelection(event) {
+  const items = [...byId('command-list').querySelectorAll('.command-item')];
+  if (!items.length || !['ArrowDown', 'ArrowUp', 'Enter'].includes(event.key)) return;
+  event.preventDefault();
+  const index = items.findIndex((item) => item.classList.contains('active'));
+  if (event.key === 'Enter') { items[Math.max(0, index)].click(); return; }
+  const next = (index + (event.key === 'ArrowDown' ? 1 : index < 0 ? 0 : -1) + items.length) % items.length;
+  items[index]?.classList.remove('active');
+  items[next].classList.add('active');
+  items[next].scrollIntoView({ block: 'nearest' });
 }
 
 function openCommandPalette() {
@@ -5331,15 +5523,50 @@ function bindWindowControls() {
   void syncWindowState();
 }
 
-function bindSidebarToggle() {
-  const sidebar = document.querySelector('.sidebar');
+function showObjectPane(visible) {
   const toggle = byId('sidebar-toggle');
-  if (!sidebar || !toggle) return;
-  toggle.addEventListener('click', () => {
-    const collapsed = sidebar.classList.toggle('collapsed');
-    toggle.setAttribute('aria-expanded', String(!collapsed));
-    toggle.setAttribute('aria-label', collapsed ? t('sidebar.show') : t('sidebar.hide'));
-    toggle.title = collapsed ? t('sidebar.show') : t('sidebar.hide');
+  byId('object-pane').classList.toggle('collapsed', !visible);
+  toggle.setAttribute('aria-expanded', String(visible));
+  toggle.title = visible ? t('sidebar.hide') : t('sidebar.show');
+  toggle.setAttribute('aria-label', toggle.title);
+}
+
+function bindSidebarToggle() {
+  byId('sidebar-toggle').addEventListener('click', () => showObjectPane(byId('object-pane').classList.contains('collapsed')));
+}
+
+// Menus made of <details> close like any other menu: on a choice, outside clicks and Escape.
+function bindActionMenus() {
+  for (const menu of document.querySelectorAll('.action-menu')) {
+    menu.addEventListener('click', (event) => { if (event.target.closest('.menu-action')) menu.open = false; });
+    menu.addEventListener('keydown', (event) => {
+      if (event.key !== 'Escape' || !menu.open) return;
+      event.stopPropagation();
+      menu.open = false;
+      menu.querySelector('summary').focus();
+    });
+    document.addEventListener('pointerdown', (event) => { if (!menu.contains(event.target)) menu.open = false; });
+  }
+}
+
+function bindEditorSplitter() {
+  const splitter = byId('editor-splitter');
+  const panel = splitter.parentElement;
+  const resize = (share) => {
+    const next = Math.round(Math.max(15, Math.min(80, share)));
+    panel.style.setProperty('--editor-share', `${next}%`);
+    splitter.setAttribute('aria-valuenow', String(next));
+  };
+  splitter.addEventListener('pointerdown', (event) => { event.preventDefault(); splitter.setPointerCapture(event.pointerId); });
+  splitter.addEventListener('pointermove', (event) => {
+    if (!splitter.hasPointerCapture(event.pointerId)) return;
+    const bounds = panel.getBoundingClientRect();
+    resize((event.clientY - bounds.top) / bounds.height * 100);
+  });
+  splitter.addEventListener('keydown', (event) => {
+    if (!['ArrowUp', 'ArrowDown'].includes(event.key)) return;
+    event.preventDefault();
+    resize(Number(splitter.getAttribute('aria-valuenow')) + (event.key === 'ArrowDown' ? 4 : -4));
   });
 }
 
@@ -5349,7 +5576,7 @@ async function boot() {
     if (!invoke) throw new Error('Tauri IPC is unavailable');
     const health = await invoke('health');
     byId('health-label').textContent = health.ready ? t('health.ready') : t('health.unavailable');
-    byId('health-value').textContent = health.ready ? t('health.bridgeOnline') : t('health.bridgeOffline');
+    byId('status-health').dataset.state = health.ready ? 'ready' : 'error';
     // A Flatpak store delivers updates itself, so the GitHub release check is not offered there.
     byId('updates-managed').hidden = !health.updates_managed;
     byId('check-updates-startup-row').hidden = Boolean(health.updates_managed);
@@ -5358,13 +5585,14 @@ async function boot() {
     if (preferences.check_updates_on_startup && !health.updates_managed) void checkForUpdates(false);
   } catch (error) {
     byId('health-label').textContent = t('health.error');
-    byId('health-value').textContent = t('health.bridgeUnavailable');
+    byId('status-health').dataset.state = 'error';
   }
 }
 
 byId('new-connection').addEventListener('click', () => showForm());
 byId('open-command-palette').addEventListener('click', openCommandPalette);
 for (const element of document.querySelectorAll('[data-close-command-palette]')) element.addEventListener('click', closeCommandPalette);
+byId('command-search').addEventListener('keydown', moveCommandSelection);
 byId('command-search').addEventListener('input', (event) => renderCommandPalette(event.target.value));
 document.addEventListener('keydown', (event) => {
   if ((event.ctrlKey || event.metaKey) && ['k', 'p'].includes(event.key.toLowerCase())) { event.preventDefault(); openCommandPalette(); }
@@ -5454,16 +5682,23 @@ byId('sql-editor').addEventListener('keydown', (event) => {
 });
 byId('open-sql-file').addEventListener('click', () => void openSqlFile());
 byId('save-sql-file').addEventListener('click', () => void saveSqlFile());
+byId('save-sql-file-as').addEventListener('click', () => void saveSqlFile(true));
+byId('connection-switcher').addEventListener('click', openConnectionSwitcher);
+byId('theme-toggle').addEventListener('click', () => document.querySelector(`[data-theme-choice="${document.documentElement.dataset.theme === 'light' ? 'dark' : 'light'}"]`).click());
+bindActionMenus();
+bindEditorSplitter();
 for (const button of document.querySelectorAll('[data-result-section]')) button.addEventListener('click', () => showResultSection(button.dataset.resultSection));
 for (const type of ['keyup', 'pointerup', 'focus', 'select']) byId('sql-editor').addEventListener(type, syncCurrentStatement);
 document.addEventListener('selectionchange', () => { if (document.activeElement === byId('sql-editor')) syncCurrentStatement(); });
 setupNameDragging();
 byId('sql-editor').addEventListener('input', () => { syncEditorHighlight(); void updateAutocomplete(); });
+byId('sql-editor').addEventListener('input', markUnsavedSql);
 byId('sql-editor').addEventListener('click', hideAutocomplete);
 byId('sql-editor').addEventListener('scroll', () => {
   const overlay = byId('sql-editor-highlight');
   overlay.scrollTop = byId('sql-editor').scrollTop;
   overlay.scrollLeft = byId('sql-editor').scrollLeft;
+  byId('sql-editor-lines').scrollTop = byId('sql-editor').scrollTop;
   hideAutocomplete();
 });
 byId('programming-editor').addEventListener('input', () => {
@@ -5513,7 +5748,7 @@ byId('programming-editor').addEventListener('keydown', (event) => {
   if (event.key.toLowerCase() === 's') { event.preventDefault(); void saveProgrammingFile(); }
   if (event.key === 'Enter') { event.preventDefault(); void validateProgrammingDefinition(); }
 });
-byId('query-connection').addEventListener('change', () => { void completionIndexFor(byId('query-connection').value); });
+byId('query-connection').addEventListener('change', () => { currentQueryTab().connectionId = byId('query-connection').value; void completionIndexFor(byId('query-connection').value); });
 document.addEventListener('click', (event) => {
   if (autocompletePopup && !autocompletePopup.hidden && !event.target.closest('.sql-editor-wrap')) hideAutocomplete();
 });
