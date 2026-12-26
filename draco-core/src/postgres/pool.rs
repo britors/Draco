@@ -10,7 +10,7 @@ use tokio_postgres::types::{ToSql, Type};
 use tokio_postgres::{CancelToken, NoTls, Row, SimpleQueryMessage, SimpleQueryRow};
 use tokio_postgres_rustls::MakeRustlsConnect;
 
-use crate::connection::DbConnection;
+use crate::connection::{DbConnection, TlsMode};
 use crate::error::{CoreError, Result};
 use crate::postgres::tls;
 use crate::postgres::tunnel::SshTunnel;
@@ -25,6 +25,9 @@ pub struct PostgresDriver {
     read_only: bool,
     /// TLS setup of the sessions, reused by the separate connection a cancel request needs.
     tls: Option<MakeRustlsConnect>,
+    tls_mode: TlsMode,
+    /// The PostgreSQL host as configured, which is the certificate's name even in a tunnel.
+    server_host: String,
 }
 
 /// Result of `query_text`: the statement's columns with their types and every row as text
@@ -219,6 +222,8 @@ impl PostgresDriver {
         ssh_password: Option<&str>,
         jump_password: Option<&str>,
     ) -> Result<Self> {
+        let tls_mode = conn.tls_mode();
+        let tls = tls::make_connector(&tls_mode)?;
         let tunnel = if conn.ssh_enabled {
             Some(Arc::new(
                 SshTunnel::open(conn, ssh_password, jump_password).await?,
@@ -234,7 +239,10 @@ impl PostgresDriver {
 
         let mut pg_config = tokio_postgres::Config::new();
         pg_config
-            .host(&host)
+            .host(match (&tunnel, &tls_mode) {
+                (Some(_), TlsMode::Verify { .. }) => &conn.host,
+                _ => &host,
+            })
             .port(port)
             .dbname(&conn.database)
             .user(&conn.user)
@@ -242,6 +250,11 @@ impl PostgresDriver {
             .application_name(app_name)
             .connect_timeout(std::time::Duration::from_secs(10))
             .options(session_options(statement_timeout_ms, conn.read_only));
+        // Through a tunnel the socket goes to the local listener, but the certificate must still
+        // be the one of the real server.
+        if tunnel.is_some() && matches!(tls_mode, TlsMode::Verify { .. }) {
+            pg_config.hostaddr(std::net::Ipv4Addr::LOCALHOST.into());
+        }
 
         // A read-only session can still be switched back with `SET` from the editor; resetting the
         // setting before a pooled connection is reused brings back the startup value (`on`), so
@@ -252,11 +265,6 @@ impl PostgresDriver {
             RecyclingMethod::Fast
         };
         let manager_config = ManagerConfig { recycling_method };
-        let tls = if conn.ssl {
-            Some(tls::make_connector()?)
-        } else {
-            None
-        };
         let manager = match &tls {
             Some(tls) => Manager::from_config(pg_config, tls.clone(), manager_config),
             None => Manager::from_config(pg_config, NoTls, manager_config),
@@ -281,6 +289,8 @@ impl PostgresDriver {
             external_port: port,
             read_only: conn.read_only,
             tls,
+            tls_mode,
+            server_host: conn.host.clone(),
         })
     }
 
@@ -551,6 +561,34 @@ impl PostgresDriver {
                 port: self.external_port,
             },
         }
+    }
+
+    /// The libpq environment that gives the command-line tools this driver's endpoint and TLS
+    /// mode. `sslrootcert=system` needs libpq 16; older versions fail instead of not verifying.
+    pub(crate) fn external_environment(&self) -> Vec<(&'static str, String)> {
+        let target = self.external_target();
+        let mut variables = vec![("PGPORT", target.port.to_string())];
+        match &self.tls_mode {
+            TlsMode::Verify { ca_path } => {
+                variables.push(("PGHOST", self.server_host.clone()));
+                if self.tunnel.is_some() {
+                    variables.push(("PGHOSTADDR", target.host));
+                }
+                variables.push(("PGSSLMODE", "verify-full".to_string()));
+                let roots = ca_path.clone().unwrap_or_else(|| "system".to_string());
+                variables.push(("PGSSLROOTCERT", roots));
+            }
+            mode => {
+                variables.push(("PGHOST", target.host));
+                let mode = if *mode == TlsMode::Disabled {
+                    "disable"
+                } else {
+                    "require"
+                };
+                variables.push(("PGSSLMODE", mode.to_string()));
+            }
+        }
+        variables
     }
 }
 

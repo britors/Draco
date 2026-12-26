@@ -3,9 +3,8 @@
 //! service file (`~/.pg_service.conf`). They only turn text into connection fields; callers
 //! decide what to test, save and where a password goes (always the credential store).
 //!
-//! Draco's TLS switch means "encrypt, accept any certificate", so `sslmode=require`,
-//! `verify-ca` and `verify-full` all map to `ssl = true`; the last two also set
-//! `ssl_verification_downgraded` so the interface can say the certificate is not verified.
+//! `sslmode=require` maps to encryption only; `verify-ca` and `verify-full` both map to full
+//! verification (`ssl_verify`), which is stricter than `verify-ca` because it checks the host.
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -20,7 +19,8 @@ pub struct ImportedConnection {
     pub database: String,
     pub user: String,
     pub ssl: bool,
-    pub ssl_verification_downgraded: bool,
+    pub ssl_verify: bool,
+    pub ssl_ca_path: Option<String>,
     pub password: Option<String>,
     /// Parameters that were understood syntactically but have no Draco equivalent.
     pub ignored_parameters: Vec<String>,
@@ -94,8 +94,8 @@ pub fn parse_connection_url(url: &str) -> Result<ImportedConnection, UrlError> {
     }
     let (mut host, mut port) = split_host_port(hostinfo)?;
     let mut database = path.map(percent_decode).transpose()?.unwrap_or_default();
-    let mut ssl = false;
-    let mut ssl_verification_downgraded = false;
+    let mut ssl_mode = None;
+    let mut ssl_root = None;
     let mut ignored_parameters = Vec::new();
 
     for pair in query.unwrap_or_default().split('&') {
@@ -118,10 +118,8 @@ pub fn parse_connection_url(url: &str) -> Result<ImportedConnection, UrlError> {
             "dbname" => database = value,
             "user" => user = value,
             "password" => password = Some(value),
-            "sslmode" => {
-                (ssl, ssl_verification_downgraded) =
-                    ssl_from_mode(&value).ok_or(UrlError::SslMode)?;
-            }
+            "sslmode" => ssl_mode = Some(value),
+            "sslrootcert" => ssl_root = Some(value),
             other => ignored_parameters.push(other.to_string()),
         }
     }
@@ -135,6 +133,10 @@ pub fn parse_connection_url(url: &str) -> Result<ImportedConnection, UrlError> {
     if database.is_empty() {
         database.clone_from(&user);
     }
+    let tls = tls_fields(ssl_mode.as_deref(), ssl_root.as_deref()).ok_or(UrlError::SslMode)?;
+    if tls.root_ignored {
+        ignored_parameters.push("sslrootcert".to_string());
+    }
     ignored_parameters.sort();
     ignored_parameters.dedup();
     Ok(ImportedConnection {
@@ -143,8 +145,9 @@ pub fn parse_connection_url(url: &str) -> Result<ImportedConnection, UrlError> {
         port: port.unwrap_or(DEFAULT_PORT),
         database,
         user,
-        ssl,
-        ssl_verification_downgraded,
+        ssl: tls.ssl,
+        ssl_verify: tls.verify,
+        ssl_ca_path: tls.ca_path,
         password: password.filter(|password| !password.is_empty()),
         ignored_parameters,
     })
@@ -189,13 +192,34 @@ fn parse_port(value: &str) -> Option<u16> {
 }
 
 /// Maps `sslmode` to Draco's TLS switch and whether certificate verification was asked for.
-fn ssl_from_mode(mode: &str) -> Option<(bool, bool)> {
-    match mode {
-        "disable" | "allow" | "prefer" => Some((false, false)),
-        "require" => Some((true, false)),
-        "verify-ca" | "verify-full" => Some((true, true)),
-        _ => None,
-    }
+struct TlsFields {
+    ssl: bool,
+    verify: bool,
+    ca_path: Option<String>,
+    /// `sslrootcert` was given but has no effect in Draco.
+    root_ignored: bool,
+}
+
+/// Maps `sslmode` and `sslrootcert`; `None` for an unknown mode. As in libpq, `require` with a CA
+/// file verifies the server and `sslrootcert=system` implies `verify-full`.
+fn tls_fields(mode: Option<&str>, root: Option<&str>) -> Option<TlsFields> {
+    let root = root.filter(|root| !root.is_empty());
+    let (ssl, verify) = match mode {
+        None => (root == Some("system"), root == Some("system")),
+        Some("disable" | "allow" | "prefer") => (false, false),
+        Some("require") => (true, root.is_some()),
+        Some("verify-ca" | "verify-full") => (true, true),
+        Some(_) => return None,
+    };
+    let ca_path = root
+        .filter(|root| verify && std::path::Path::new(root).is_absolute())
+        .map(str::to_string);
+    Some(TlsFields {
+        ssl,
+        verify,
+        root_ignored: root.is_some_and(|root| ca_path.is_none() && !(verify && root == "system")),
+        ca_path,
+    })
 }
 
 fn percent_decode(value: &str) -> Result<String, UrlError> {
@@ -351,7 +375,8 @@ pub fn pgpass_connections(entries: &[PgpassEntry]) -> Vec<ImportedConnection> {
             database,
             user: entry.user.clone(),
             ssl: false,
-            ssl_verification_downgraded: false,
+            ssl_verify: false,
+            ssl_ca_path: None,
             password: Some(entry.password.clone()).filter(|password| !password.is_empty()),
             ignored_parameters: Vec::new(),
         });
@@ -436,10 +461,7 @@ pub fn service_connections(
             };
             let user = parameter("user").or(default_user)?.to_string();
             let database = parameter("dbname").unwrap_or(&user).to_string();
-            let (ssl, ssl_verification_downgraded) = match parameter("sslmode") {
-                Some(mode) => ssl_from_mode(mode)?,
-                None => (false, false),
-            };
+            let tls = tls_fields(parameter("sslmode"), parameter("sslrootcert"))?;
             let password = parameter("password")
                 .or_else(|| pgpass_password(pgpass, host, port, &database, &user))
                 .filter(|password| !password.is_empty())
@@ -451,7 +473,7 @@ pub fn service_connections(
                     !matches!(
                         key.as_str(),
                         "host" | "hostaddr" | "port" | "user" | "dbname" | "sslmode" | "password"
-                    )
+                    ) && (key.as_str() != "sslrootcert" || tls.root_ignored)
                 })
                 .cloned()
                 .collect::<Vec<_>>();
@@ -462,8 +484,9 @@ pub fn service_connections(
                 port,
                 database,
                 user,
-                ssl,
-                ssl_verification_downgraded,
+                ssl: tls.ssl,
+                ssl_verify: tls.verify,
+                ssl_ca_path: tls.ca_path,
                 password,
                 ignored_parameters,
             })
@@ -522,6 +545,32 @@ mod tests {
     use super::*;
 
     #[test]
+    fn tls_parameters_follow_libpq() {
+        let map = |mode, root| {
+            let tls = tls_fields(mode, root).unwrap();
+            (tls.ssl, tls.verify, tls.ca_path, tls.root_ignored)
+        };
+        assert_eq!(map(None, None), (false, false, None, false));
+        assert_eq!(map(None, Some("system")), (true, true, None, false));
+        assert_eq!(map(Some("require"), None), (true, false, None, false));
+        #[cfg(unix)]
+        assert_eq!(
+            map(Some("require"), Some("/ca.pem")),
+            (true, true, Some("/ca.pem".to_string()), false)
+        );
+        assert_eq!(map(Some("verify-ca"), None), (true, true, None, false));
+        assert_eq!(
+            map(Some("verify-full"), Some("ca.pem")),
+            (true, true, None, true)
+        );
+        assert_eq!(
+            map(Some("prefer"), Some("/ca.pem")),
+            (false, false, None, true)
+        );
+        assert!(tls_fields(Some("bogus"), None).is_none());
+    }
+
+    #[test]
     fn parses_a_full_url() {
         let parsed = parse_connection_url(
             "postgresql://alice:s3cret@db.example.com:6543/sales?sslmode=require",
@@ -533,7 +582,7 @@ mod tests {
         assert_eq!(parsed.user, "alice");
         assert_eq!(parsed.password.as_deref(), Some("s3cret"));
         assert!(parsed.ssl);
-        assert!(!parsed.ssl_verification_downgraded);
+        assert!(!parsed.ssl_verify);
         assert_eq!(parsed.label, "sales@db.example.com");
     }
 
@@ -604,7 +653,7 @@ mod tests {
         assert_eq!(parsed.database, "app");
         assert_eq!(parsed.user, "svc");
         assert_eq!(parsed.password.as_deref(), Some("pw"));
-        assert!(parsed.ssl && parsed.ssl_verification_downgraded);
+        assert!(parsed.ssl && parsed.ssl_verify);
         let parsed = parse_connection_url("postgresql://u@h/d?sslmode=prefer").unwrap();
         assert!(!parsed.ssl);
     }
@@ -734,7 +783,7 @@ mod tests {
         assert_eq!(prod.label, "prod");
         assert_eq!(prod.host, "db.example.com");
         assert_eq!(prod.port, 6432);
-        assert!(prod.ssl && prod.ssl_verification_downgraded);
+        assert!(prod.ssl && prod.ssl_verify);
         assert_eq!(prod.password.as_deref(), Some("from-pgpass"));
         assert_eq!(prod.ignored_parameters, vec!["application_name"]);
         let local = &connections[1];

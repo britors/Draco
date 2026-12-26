@@ -20,7 +20,7 @@ Source0:        %{name}-%{version}.tar.zst
 Source1:        vendor.tar.zst
 BuildRequires:  cargo
 BuildRequires:  cargo-packaging
-BuildRequires:  rust >= 1.85
+BuildRequires:  rust >= 1.89
 BuildRequires:  pkgconfig
 BuildRequires:  pkgconfig(webkit2gtk-4.1)
 BuildRequires:  pkgconfig(openssl)

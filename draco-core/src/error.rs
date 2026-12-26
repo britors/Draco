@@ -30,6 +30,9 @@ pub enum CoreError {
     /// so that saving never replaces data the user could still recover.
     #[error("the local file {0} is damaged and was left unchanged")]
     DamagedFile(&'static str),
+    /// The CA file (or the system's CA store) has no usable certificate. No path is included.
+    #[error("no usable CA certificate was found")]
+    CaCertificates,
     #[error("{0}")]
     Other(String),
 }
@@ -41,6 +44,29 @@ impl From<String> for CoreError {
 }
 
 impl CoreError {
+    /// The server's TLS certificate was refused: unknown issuer, wrong host, expired and so on.
+    pub fn is_certificate_rejected(&self) -> bool {
+        // `Tls` is transparent, so its own error does not show up in the source chain.
+        if matches!(self, CoreError::Tls(rustls::Error::InvalidCertificate(_))) {
+            return true;
+        }
+        let mut source = std::error::Error::source(self);
+        while let Some(err) = source {
+            // An `io::Error` skips the error it wraps in `source()`.
+            let wrapped = err
+                .downcast_ref::<std::io::Error>()
+                .and_then(|io| io.get_ref())
+                .and_then(|inner| inner.downcast_ref::<rustls::Error>());
+            if let Some(rustls::Error::InvalidCertificate(_)) =
+                wrapped.or_else(|| err.downcast_ref::<rustls::Error>())
+            {
+                return true;
+            }
+            source = err.source();
+        }
+        false
+    }
+
     /// Every pooled connection stayed busy for the whole wait.
     pub fn is_pool_busy(&self) -> bool {
         matches!(

@@ -81,6 +81,19 @@ podem imprimir valores e mensagens do servidor podem ecoar dados. A UI recebe so
 sucesso/cancelamento e exit code, nunca a saída bruta, SQL, resultado ou caminho. Ausência do
 binário vira uma mensagem allowlisted sem revelar a resolução de `PATH`.
 
+## TLS e SSH
+
+- `ssl` sozinho criptografa, mas aceita qualquer certificado: não protege contra um intermediário
+  ativo. Conexões salvas antes da opção continuam assim.
+- `ssl_verify` exige certificado válido, emitido para o host configurado e assinado por uma CA do
+  sistema ou do arquivo `ssl_ca_path`, que substitui as do sistema. O certificado precisa de SAN; o
+  CN é ignorado. Arquivo de CA ilegível ou vazio é erro, nunca volta para o modo sem verificação.
+- Pelo túnel SSH, o certificado é conferido com o host do PostgreSQL, não com `127.0.0.1`.
+- `pg_dump`, `pg_restore` e `psql` recebem `verify-full` e a mesma CA. Sem arquivo de CA, usam
+  `sslrootcert=system`, que exige libpq 16 ou mais novo; versões anteriores falham.
+- A chave do servidor SSH é conferida em `~/.ssh/known_hosts` (confiança no primeiro uso, recusa se
+  mudar). Certificados de host SSH são recusados.
+
 ## Ambiente e modo somente leitura
 
 Cada conexão pode declarar o ambiente (`development`, `staging` ou `production`) e o modo somente

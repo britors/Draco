@@ -13,7 +13,8 @@ artefato oficial é o app **Tauri 2**.
 
 - Rust 2021, Tauri 2 + WebKitGTK 4.1 no shell oficial.
 - `tokio-postgres` + `deadpool-postgres` para conexões e pool (máximo de 5
-  conexões por driver); TLS via `rustls`.
+  conexões por driver); TLS via `rustls`, com verificação
+  de certificado e host opcional por conexão (`ssl_verify`, `ssl_ca_path`).
 - Túnel SSH e jump host em processo via `russh`; não chamar o executável `ssh`.
 - Frontend oficial em HTML/CSS/JavaScript local, sem framework, bundler, CDN ou
   dependência de rede em runtime. Os fontes servidos pelo Tauri estão
