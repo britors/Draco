@@ -432,13 +432,32 @@ fn column_definition(column: &ColumnSnapshot) -> String {
     definition
 }
 
+/// What a table has besides its snapshot. The diff ignores these; the SQL shown for one table
+/// does not.
+#[derive(Debug, Clone, Default)]
+pub struct TableExtras {
+    pub unlogged: bool,
+    /// Qualified and quoted names: the partitioned table of a partition, or inherited tables.
+    pub parents: Vec<String>,
+    /// `FOR VALUES …` or `DEFAULT` for a partition.
+    pub partition_bound: Option<String>,
+    pub comment: Option<String>,
+    /// Column name and its comment.
+    pub column_comments: Vec<(String, String)>,
+}
+
 /// Full `CREATE TABLE` with every constraint inline, plus indexes and triggers, for display.
 fn table_ddl(qualified: &str, table: &TableSnapshot) -> String {
-    let mut lines = table
-        .columns
-        .iter()
-        .map(column_definition)
-        .collect::<Vec<_>>();
+    table_script(qualified, table, &TableExtras::default())
+}
+
+/// `CREATE TABLE` as `table_ddl`, plus what `extras` holds.
+pub fn table_script(qualified: &str, table: &TableSnapshot, extras: &TableExtras) -> String {
+    let mut lines = Vec::new();
+    // A partition takes its columns from the partitioned table.
+    if extras.partition_bound.is_none() {
+        lines.extend(table.columns.iter().map(column_definition));
+    }
     for (name, constraint) in &table.constraints {
         lines.push(format!(
             "CONSTRAINT {} {}",
@@ -447,9 +466,24 @@ fn table_ddl(qualified: &str, table: &TableSnapshot) -> String {
         ));
     }
     let mut ddl = format!(
-        "CREATE TABLE {qualified} (\n    {}\n)",
-        lines.join(",\n    ")
+        "CREATE {}TABLE {qualified}",
+        if extras.unlogged { "UNLOGGED " } else { "" }
     );
+    if extras.partition_bound.is_some() {
+        ddl.push_str(&format!(" PARTITION OF {}", extras.parents.join(", ")));
+    }
+    if !lines.is_empty() {
+        ddl.push_str(&format!(" (\n    {}\n)", lines.join(",\n    ")));
+    } else if extras.partition_bound.is_none() {
+        ddl.push_str(" ()");
+    }
+    match &extras.partition_bound {
+        Some(bound) => ddl.push_str(&format!(" {bound}")),
+        None if !extras.parents.is_empty() => {
+            ddl.push_str(&format!(" INHERITS ({})", extras.parents.join(", ")));
+        }
+        None => {}
+    }
     if let Some(key) = &table.partition_key {
         ddl.push_str(&format!(" PARTITION BY {key}"));
     }
@@ -458,6 +492,20 @@ fn table_ddl(qualified: &str, table: &TableSnapshot) -> String {
         ddl.push('\n');
         ddl.push_str(definition);
         ddl.push(';');
+    }
+    let literal = |text: &str| format!("'{}'", text.replace('\'', "''"));
+    if let Some(comment) = &extras.comment {
+        ddl.push_str(&format!(
+            "\nCOMMENT ON TABLE {qualified} IS {};",
+            literal(comment)
+        ));
+    }
+    for (column, comment) in &extras.column_comments {
+        ddl.push_str(&format!(
+            "\nCOMMENT ON COLUMN {qualified}.{} IS {};",
+            quote_ident(column),
+            literal(comment)
+        ));
     }
     ddl
 }

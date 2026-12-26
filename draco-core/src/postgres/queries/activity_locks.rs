@@ -13,6 +13,8 @@ pub struct ActivityRow {
     pub wait_event: Option<String>,
     pub duration: Option<String>,
     pub query: Option<String>,
+    /// Tells the session apart from a later one with the same PID.
+    pub backend_start: Option<String>,
 }
 
 pub async fn get_activity(driver: &PostgresDriver) -> Result<Vec<ActivityRow>> {
@@ -20,7 +22,8 @@ pub async fn get_activity(driver: &PostgresDriver) -> Result<Vec<ActivityRow>> {
         .query(
             "SELECT pid, usename, application_name, state, wait_event_type, wait_event, \
                     EXTRACT(EPOCH FROM (now() - query_start))::numeric(10,1)::text AS duration, \
-                    LEFT(query, 200) AS query \
+                    LEFT(query, 200) AS query, \
+                    EXTRACT(EPOCH FROM backend_start)::text AS backend_start \
              FROM pg_stat_activity WHERE datname = current_database() AND pid <> pg_backend_pid() \
              ORDER BY duration DESC NULLS LAST",
             &[],
@@ -37,6 +40,7 @@ pub async fn get_activity(driver: &PostgresDriver) -> Result<Vec<ActivityRow>> {
             wait_event: get_opt_str(r, "wait_event"),
             duration: get_opt_str(r, "duration"),
             query: get_opt_str(r, "query"),
+            backend_start: get_opt_str(r, "backend_start"),
         })
         .collect())
 }
@@ -56,6 +60,26 @@ pub async fn cancel_activity(driver: &PostgresDriver, pid: i32) -> Result<()> {
             "PostgreSQL did not cancel the requested activity".to_string(),
         ))
     }
+}
+
+/// Closes another session of the current database; its open transaction is rolled back. Returns
+/// `false` when that session, identified by PID and start, no longer exists.
+pub async fn terminate_session(
+    driver: &PostgresDriver,
+    pid: i32,
+    backend_start: &str,
+) -> Result<bool> {
+    let rows = driver
+        .query(
+            "SELECT pg_catalog.pg_terminate_backend(pid) AS terminated \
+             FROM pg_catalog.pg_stat_activity \
+             WHERE pid = $1 AND EXTRACT(EPOCH FROM backend_start)::text = $2 \
+               AND datname = pg_catalog.current_database() \
+               AND pid <> pg_catalog.pg_backend_pid()",
+            &[&pid, &backend_start],
+        )
+        .await?;
+    Ok(rows.first().is_some_and(|row| get_bool(row, "terminated")))
 }
 
 #[derive(Debug, Clone, Serialize)]

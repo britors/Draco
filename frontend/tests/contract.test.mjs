@@ -382,7 +382,7 @@ test('dark visual system is local and has explicit loading/error/empty surfaces'
   assert.match(app, /className = 'button small row-detail-action'/);
   assert.match(app, /showAlert\(resultRowToText\(row, result\.columns\)/);
   assert.match(app, /navigator\.clipboard\.writeText\(resultToTsv\(state\.result\)\)/);
-  assert.match(app, /codePanel\('DDL', payload\.ddl\)/);
+  assert.match(app, /sqlPanel\(id, table, payload\.ddl\)/);
   assert.match(app, /payload\.column_stats/);
   assert.match(app, /function tableMaintenancePanel/);
   assert.match(app, /t\('table\.vacuumFullConfirm'/);
@@ -532,4 +532,9 @@ test('every dialog closes its tags, so none ends up inside another hidden one', 
   assert.deepEqual(open, []);
   assert.ok(parents.size >= 6);
   for (const [id, parent] of parents) assert.equal(parent, 'body', `${id} must be a direct child of <body>`);
+});
+
+test('Ctrl+Shift+S only chooses where to save the SQL file', () => {
+  assert.doesNotMatch(app, /void saveCurrentSnippet\(\)/, 'the snippet is saved by its button, never by a shortcut');
+  assert.match(app, /void saveSqlFile\(event\.shiftKey\)/);
 });

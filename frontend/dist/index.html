@@ -300,9 +300,11 @@
             <div class="panel-heading"><div><span class="eyebrow" data-i18n="results.eyebrow">RESULTS</span><h2 data-i18n="results.title">Data grid</h2></div><div class="form-actions"><button class="button small" id="copy-result" type="button" disabled data-i18n="results.copy">Copy</button><button class="button small" id="export-csv" type="button" disabled>CSV</button><button class="button small" id="export-json" type="button" disabled>JSON</button><span class="badge" id="result-summary" data-i18n="results.none">No result</span></div></div>
             <div id="result-error" class="form-status error"></div>
             <div class="result-sections" role="tablist" aria-label="Result sections" data-i18n-aria-label="results.sections">
+              <button class="result-section-tab" id="result-plan-tab" data-result-section="plan" type="button" role="tab" aria-selected="false" data-i18n="plan.title" hidden>Plan</button>
               <button class="result-section-tab active" data-result-section="data" type="button" role="tab" aria-selected="true" data-i18n="results.data">Data</button>
               <button class="result-section-tab" id="result-notices-tab" data-result-section="notices" type="button" role="tab" aria-selected="false" data-i18n="results.notices">Messages</button>
             </div>
+            <div id="result-plan" class="result-plan" hidden></div>
             <div id="result-notices" class="result-notices" hidden></div>
             <div id="result-grid" class="result-grid"><div class="empty-state"><strong data-i18n="results.emptyTitle">Run a query to see results</strong><span data-i18n="results.emptyHint">Only the rows in view are rendered — scroll to page through the full result.</span></div></div>
           </section>

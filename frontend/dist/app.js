@@ -1,6 +1,7 @@
 import { resultRowToText, resultToTsv, serializeResult } from './result-export.js';
 import { highlightSqlIncremental } from './sql-highlight.js';
 import { statementAt } from './sql-statement.js';
+import { explainTree } from './explain-plan.js';
 import { applySuggestion, buildCompletionIndex, suggest } from './sql-autocomplete.js';
 import { visibleRange } from './virtual-list.js';
 import { explorerDatabases, explorerMenuActions, groupSchemaObjects, qualifiedName, schemaGroups, schemaObjectSql, sqlName, tableSelectSql } from './explorer-navigation.js';
@@ -23,7 +24,7 @@ const WRITE_COMMANDS = new Set([
   'drop_extension', 'insert_table_row', 'install_extension', 'next_sequence_value', 'reset_query_stats',
   'run_restore', 'run_routine', 'run_table_import', 'run_table_maintenance', 'save_function_definition', 'save_index_definition',
   'save_sequence_definition', 'save_trigger_definition', 'save_view_definition', 'set_cron_job_active',
-  'set_sequence_value', 'update_cron_job', 'update_role', 'update_table_cell',
+  'set_sequence_value', 'terminate_session', 'update_cron_job', 'update_role', 'update_table_cell',
 ]);
 // Free-form SQL is only confirmed when the heuristic sees a possible write; on read-only
 // connections PostgreSQL itself rejects the write, so no confirmation is asked there.
@@ -1738,12 +1739,48 @@ function indexPanel(id, schema, table, indexes) {
   return panel;
 }
 
-function codePanel(title, text) {
+function sqlPanel(id, name, sql) {
   const panel = document.createElement('section'); panel.className = 'data-panel code-panel';
-  const heading = document.createElement('h3'); heading.textContent = title;
-  const code = document.createElement('pre'); code.className = 'ddl-code'; code.textContent = text || '—';
-  panel.append(heading, code);
+  const heading = document.createElement('div'); heading.className = 'table-data-heading';
+  const title = document.createElement('h3'); title.textContent = 'SQL';
+  const actions = document.createElement('div'); actions.className = 'form-actions';
+  const copy = document.createElement('button'); copy.type = 'button'; copy.className = 'button small'; copy.textContent = t('results.copy');
+  copy.addEventListener('click', async () => {
+    try { await navigator.clipboard.writeText(sql); copy.textContent = t('table.sqlCopied'); }
+    catch { await showAlert(t('results.copyFailed'), t('results.copyUnavailable')); }
+  });
+  const open = document.createElement('button'); open.type = 'button'; open.className = 'button small'; open.textContent = t('table.openSqlInEditor');
+  open.addEventListener('click', () => openSqlInNewTab(sql, id, name));
+  const code = document.createElement('pre'); code.className = 'ddl-code'; code.textContent = sql || '—';
+  actions.append(copy, open); heading.append(title, actions); panel.append(heading, code);
   return panel;
+}
+
+// Kept while moving from one table to another.
+let detailSection = 'data';
+
+function showDetailSection(section) {
+  detailSection = section;
+  for (const button of document.querySelectorAll('[data-detail-section]')) {
+    const active = button.dataset.detailSection === section;
+    button.classList.toggle('active', active);
+    button.setAttribute('aria-selected', String(active));
+  }
+  for (const panel of document.querySelectorAll('[data-detail-panel]')) panel.hidden = panel.dataset.detailPanel !== section;
+}
+
+function detailSections(sections) {
+  const nav = document.createElement('div'); nav.className = 'result-sections'; nav.setAttribute('role', 'tablist'); nav.setAttribute('aria-label', t('table.sections'));
+  const panels = sections.map(([section, label, children]) => {
+    const button = document.createElement('button');
+    button.type = 'button'; button.className = 'result-section-tab'; button.setAttribute('role', 'tab'); button.dataset.detailSection = section; button.textContent = label;
+    button.addEventListener('click', () => showDetailSection(section));
+    nav.append(button);
+    const panel = document.createElement('div'); panel.className = 'detail-section'; panel.dataset.detailPanel = section;
+    panel.append(...children);
+    return panel;
+  });
+  return [nav, ...panels];
 }
 
 function labeledControl(labelText, control) {
@@ -3628,7 +3665,19 @@ function renderActivityPanel(id, rows) {
       try { await invoke('cancel_activity', { id, pid: activity.pid }); await loadAdmin(id); }
       catch (error) { await showAlert(errorMessage(error, t, 'activity.couldNotCancelTheQuery'), t('activity.queryNotCancelled')); }
     });
-    row.append(detail, cancel); panel.append(row);
+    const terminate = document.createElement('button'); terminate.className = 'button small danger'; terminate.type = 'button'; terminate.textContent = t('activity.terminate');
+    const refused = isReadOnly(id) || !activity.backend_start;
+    terminate.disabled = refused; terminate.title = t(isReadOnly(id) ? 'error.connection_read_only' : 'activity.terminateHint');
+    terminate.addEventListener('click', async () => {
+      const session = { pid: activity.pid, user: activity.usename || t('activity.unknownUser'), app: activity.application_name || '—' };
+      if (!await showConfirm(t('activity.terminateConfirm', session), t('activity.terminateTitle'), true, t('activity.terminate'))) return;
+      try { await invoke('terminate_session', { id, pid: activity.pid, backendStart: activity.backend_start }); }
+      catch (error) { await showAlert(errorMessage(error, t, 'activity.terminateFailed'), t('activity.terminateFailed')); }
+      await loadAdmin(id);
+      showAdminPanel('activity');
+    });
+    const actions = document.createElement('div'); actions.className = 'form-actions'; actions.append(cancel, terminate);
+    row.append(detail, actions); panel.append(row);
   }
   return panel;
 }
@@ -4076,14 +4125,19 @@ async function openTable(id, schema, table, kind = 'table') {
     const payload = await invoke('table_detail', { id, schema, table });
     if (request !== explorerDetailRequest) return;
     const detail = payload.detail; content.replaceChildren(); byId('detail-summary').textContent = t('table.estimatedRows', { count: detail.row_estimate ?? 0 });
-    if (kind === 'table' && !isReadOnly(id)) content.append(tableMaintenancePanel(id, schema, table, detail));
-    content.append(tableDataPanel(id, schema, table, { importable: kind === 'table' }));
-    content.append(dataPanel(t('table.columns'), (detail.columns || []).map((row) => [row.name, `${row.full_type || row.data_type}${row.is_nullable ? '' : ' · NOT NULL'}${row.is_primary_key ? ' · PK' : ''}`])));
-    content.append(dataPanel(t('table.constraints'), (detail.constraints || []).map((row) => [row.name, `${row.type}: ${row.definition}`])));
-    if (kind === 'table') content.append(indexPanel(id, schema, table, detail.indexes || []));
-    content.append(foreignKeyMapPanel(id, detail.fk_map || []));
-    content.append(dataPanel(t('table.columnStatistics'), (payload.column_stats || []).map((row) => [row.column, `${row.null_frac == null ? '—' : t('table.nullFraction', { percent: (row.null_frac * 100).toFixed(1) })} · ${row.n_distinct == null ? '—' : t('table.distinctValues', { count: row.n_distinct })}`])));
-    content.append(codePanel('DDL', payload.ddl));
+    const structure = [];
+    if (kind === 'table' && !isReadOnly(id)) structure.push(tableMaintenancePanel(id, schema, table, detail));
+    structure.push(dataPanel(t('table.columns'), (detail.columns || []).map((row) => [row.name, `${row.full_type || row.data_type}${row.is_nullable ? '' : ' · NOT NULL'}${row.is_primary_key ? ' · PK' : ''}`])));
+    structure.push(dataPanel(t('table.constraints'), (detail.constraints || []).map((row) => [row.name, `${row.type}: ${row.definition}`])));
+    if (kind === 'table') structure.push(indexPanel(id, schema, table, detail.indexes || []));
+    structure.push(foreignKeyMapPanel(id, detail.fk_map || []));
+    structure.push(dataPanel(t('table.columnStatistics'), (payload.column_stats || []).map((row) => [row.column, `${row.null_frac == null ? '—' : t('table.nullFraction', { percent: (row.null_frac * 100).toFixed(1) })} · ${row.n_distinct == null ? '—' : t('table.distinctValues', { count: row.n_distinct })}`])));
+    content.append(...detailSections([
+      ['data', t('table.sectionData'), [tableDataPanel(id, schema, table, { importable: kind === 'table' })]],
+      ['structure', t('table.sectionStructure'), structure],
+      ['sql', 'SQL', [sqlPanel(id, table, payload.ddl)]],
+    ]));
+    showDetailSection(detailSection);
   } catch (error) { if (request === explorerDetailRequest) content.replaceChildren(errorState(t('table.tableDetailUnavailable'), t('table.theObjectMayHaveBeen'))); }
 }
 
@@ -4322,6 +4376,7 @@ function showResultSection(section) {
     button.setAttribute('aria-selected', String(active));
   }
   byId('result-grid').hidden = section !== 'data';
+  byId('result-plan').hidden = section !== 'plan';
   byId('result-notices').hidden = section !== 'notices';
 }
 
@@ -4350,6 +4405,49 @@ function renderNotices(result) {
   showResultSection(notices.length && !result.columns.length ? 'notices' : 'data');
 }
 
+function renderPlan(result) {
+  const steps = result ? explainTree(result.rows[0]?.['QUERY PLAN']) : null;
+  byId('result-plan-tab').hidden = !steps;
+  const list = byId('result-plan');
+  list.replaceChildren();
+  if (!steps) return;
+  const note = document.createElement('p');
+  note.className = 'plan-note';
+  note.textContent = t('plan.note');
+  const tree = document.createElement('ol');
+  tree.className = 'plan-tree';
+  for (const step of steps) {
+    const item = document.createElement('li');
+    item.className = 'plan-step';
+    item.dataset.weight = step.weight;
+    item.style.marginInlineStart = `${Math.min(step.depth, 12) * 22}px`;
+    item.setAttribute('aria-label', t('plan.level', { level: step.depth + 1, name: [step.name, step.target].filter(Boolean).join(' ') }));
+    const heading = document.createElement('div');
+    const name = document.createElement('strong');
+    name.textContent = step.name;
+    const target = document.createElement('span');
+    target.textContent = [step.target, step.role].filter(Boolean).join(' · ');
+    const share = document.createElement('span');
+    share.className = 'plan-share';
+    const percent = new Intl.NumberFormat(t.locale, { style: 'percent', maximumFractionDigits: 0 }).format(step.share);
+    share.textContent = step.weight === 'expensive' ? t('plan.expensive', { percent }) : percent;
+    heading.append(name, target, share);
+    const figures = document.createElement('small');
+    const number = new Intl.NumberFormat(t.locale, { maximumFractionDigits: 1 });
+    figures.textContent = t('plan.figures', { rows: number.format(step.rows), cost: number.format(step.cost) });
+    item.append(heading, figures);
+    for (const condition of step.conditions) {
+      const line = document.createElement('small');
+      line.className = 'plan-condition';
+      line.textContent = `${condition.label}: ${condition.text}`;
+      item.append(line);
+    }
+    tree.append(item);
+  }
+  list.append(note, tree);
+  showResultSection('plan');
+}
+
 function renderResult(result) {
   state.result = result;
   if (resultVirtualCleanup) { resultVirtualCleanup(); resultVirtualCleanup = null; }
@@ -4360,6 +4458,7 @@ function renderResult(result) {
   byId('export-json').disabled = !result;
   byId('copy-result').disabled = !result;
   renderNotices(result);
+  renderPlan(null);
   if (!result) {
     byId('result-summary').textContent = t('results.none');
     delete byId('result-summary').dataset.rows;
@@ -4425,6 +4524,7 @@ async function runQuery(mode = 'query') {
     const command = explain ? 'execute_explain' : script ? 'execute_script' : 'execute_query';
     const result = await invoke(command, { id, sql, operationId: state.currentQueryOperationId });
     renderResult(result);
+    if (explain) renderPlan(result);
     byId('result-error').textContent = resultWarnings(result).join(' ');
     byId('query-status').textContent = explain ? t('query.planReady') : t('query.completed');
     reportOperationFinished(operationKind, 'succeeded', startedAt);
@@ -4788,7 +4888,7 @@ function appendExplorerObject(parent, id, schemaName, object) {
     editStructure: () => editExplorerTable(id, schemaName, object, (newName) => {
       object.name = newName; name.textContent = `${EXPLORER_ICONS.table} ${newName}`; name.title = newName; item.dataset.table = newName;
     }),
-    maintenance: async () => { selectExplorerSchema(id, schemaName); await openTable(id, schemaName, object.name); byId('detail-content').querySelector('.maintenance-panel button')?.focus(); },
+    maintenance: async () => { selectExplorerSchema(id, schemaName); await openTable(id, schemaName, object.name); showDetailSection('structure'); byId('detail-content').querySelector('.maintenance-panel button')?.focus(); },
     editDefinition: () => {
       if (object.kind === 'view') return editViewDefinition(id, schemaName, object.name);
       if (object.kind === 'sequence') return editSequenceDefinition(id, schemaName, object);
@@ -5269,7 +5369,6 @@ byId('command-search').addEventListener('input', (event) => renderCommandPalette
 document.addEventListener('keydown', (event) => {
   if ((event.ctrlKey || event.metaKey) && ['k', 'p'].includes(event.key.toLowerCase())) { event.preventDefault(); openCommandPalette(); }
   if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 't') { event.preventDefault(); switchView('query'); showQueryWorkspaceSection('editor'); newQueryTab(); }
-  if ((event.ctrlKey || event.metaKey) && event.shiftKey && event.key.toLowerCase() === 's') { event.preventDefault(); switchView('query'); showQueryWorkspaceSection('editor'); void saveCurrentSnippet(); }
   if (event.key === 'F8') { event.preventDefault(); switchView('query'); showQueryWorkspaceSection('editor'); runQuery(); }
   if (event.key === 'F10' && !event.shiftKey) { event.preventDefault(); switchView('query'); showQueryWorkspaceSection('editor'); runQuery('explain'); }
   if (event.key === 'Escape' && !byId('ai-review-dialog').hidden) { event.preventDefault(); closeAiReviewDialog(); }

@@ -1838,6 +1838,26 @@ impl Application {
         Ok(queries::get_replication_status(&driver).await?)
     }
 
+    /// Closes another session of the same database. Refused on a read-only connection: it rolls
+    /// back somebody's work, which PostgreSQL itself allows in a read-only session.
+    pub async fn terminate_session(&self, id: &str, pid: i32, backend_start: &str) -> Result<()> {
+        if pid <= 0 {
+            return Err(ApplicationError::InvalidInput(Validation::new(
+                "validation.activityPidMustBePositive",
+                "Activity PID must be positive",
+            )));
+        }
+        let (driver, _) = self.writable_driver(id).await?;
+        if queries::terminate_session(&driver, pid, backend_start).await? {
+            Ok(())
+        } else {
+            Err(ApplicationError::InvalidInput(Validation::new(
+                "validation.sessionNoLongerExists",
+                "The session no longer exists",
+            )))
+        }
+    }
+
     pub async fn cancel_activity(&self, id: &str, pid: i32) -> Result<()> {
         if pid <= 0 {
             return Err(ApplicationError::InvalidInput(Validation::new(
