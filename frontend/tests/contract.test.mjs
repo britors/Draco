@@ -530,6 +530,7 @@ test('each color is a theme token and the top bar names the connection on screen
   assert.deepEqual(literals.filter((literal) => !allowed.test(literal)), []);
   for (const accent of ['blue', 'green', 'purple', 'amber']) assert.match(style, new RegExp(`html\\[data-theme="light"\\]\\[data-accent="${accent}"\\]`));
   assert.match(app, /const select = SCREEN_CONNECTIONS\[state\.view\];\n  if \(select\) return byId\(select\)\.value;/);
-  assert.match(app, /if \(view === 'query' && byId\(selectId\)\.value\) return;/, 'opening the editor never changes the connection of a tab');
+  assert.match(app, /view === 'query' && \(byId\(selectId\)\.disabled \|\| \(byId\(selectId\)\.value && byId\('sql-editor'\)\.value\.trim\(\)\)\)\) return;/, 'a tab with SQL typed never changes its connection by itself');
+  assert.match(index, /id="query-connection-button"/, 'the SQL toolbar shows where the query runs');
   assert.match(style, /body\[data-environment="production"\]::before/);
 });

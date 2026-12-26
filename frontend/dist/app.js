@@ -687,7 +687,7 @@ function renderQueryTabs() {
   add.title = t('query.newTab');
   add.setAttribute('aria-label', t('query.newTab'));
   add.append(icon('plus'));
-  add.addEventListener('click', () => { showSqlEditor(); newQueryTab(); });
+  add.addEventListener('click', () => { const id = shownConnectionId(); showSqlEditor(); newQueryTab(id); });
   tabs.append(add);
 }
 
@@ -732,12 +732,13 @@ function useQueryTabConnection(tab) {
   syncConnectionMarkers();
 }
 
-function newQueryTab() {
+function newQueryTab(connectionId = byId('query-connection').value) {
   saveCurrentQueryTab();
   const next = Math.max(...state.queryTabs.map((item) => item.id), 0) + 1;
-  state.queryTabs.push({ id: next, label: t('query.tabLabel', { number: next }), sql: '', connectionId: byId('query-connection').value });
+  state.queryTabs.push({ id: next, label: t('query.tabLabel', { number: next }), sql: '', connectionId });
   state.currentQueryTabId = next;
   setEditorValue('');
+  useQueryTabConnection(currentQueryTab());
   renderQueryTabs();
   byId('sql-editor').focus();
 }
@@ -978,6 +979,9 @@ function shownConnectionId() {
 }
 
 function renderActiveConnection() {
+  const queryConnection = connectionById(byId('query-connection').value);
+  byId('query-connection-name').textContent = queryConnection ? connectionOptionName(queryConnection) : t('query.chooseConnection');
+  byId('query-connection-button').toggleAttribute('data-missing', !queryConnection);
   const connection = connectionById(shownConnectionId());
   byId('active-connection-name').textContent = connection ? connectionOptionName(connection) : t('switcher.none');
   byId('active-connection-badges').replaceChildren(...connectionBadges(connection));
@@ -1001,7 +1005,7 @@ function setScreenConnection(selectId, id) {
 function carryConnection(view, id) {
   const selectId = SCREEN_CONNECTIONS[view];
   if (!selectId || !isConnected(id)) return;
-  if (view === 'query' && byId(selectId).value) return;
+  if (view === 'query' && (byId(selectId).disabled || (byId(selectId).value && byId('sql-editor').value.trim()))) return;
   if (view === 'programming' && !byId('programming-editor-screen').hidden) return;
   byId(selectId).value = id;
   if (view === 'query') currentQueryTab().connectionId = id;
@@ -1021,15 +1025,33 @@ async function chooseConnection(id) {
   syncConnectionMarkers();
 }
 
-function openConnectionSwitcher() {
-  const button = byId('connection-switcher');
+// Lists the saved connections and, below each connected one, every database it can open.
+function openConnectionSwitcher(button) {
   const bounds = button.getBoundingClientRect();
   const shown = shownConnectionId();
-  const items = state.connections.map((connection) => ({
-    label: [`${connection.id === shown ? '✓ ' : ''}${connectionOptionName(connection)}`, connection.environment && t(`environment.${connection.environment}`), connection.read_only && t('environment.readOnly'), !isConnected(connection.id) && t('switcher.connect')].filter(Boolean).join(' · '),
-    action: () => void chooseConnection(connection.id),
-  }));
+  const label = (id, name, ...details) => [`${id === shown ? '✓ ' : ''}${name}`, ...details].filter(Boolean).join(' · ');
+  const items = state.connections.filter((connection) => !connection.parent_id).flatMap((connection) => {
+    const details = [connection.environment && t(`environment.${connection.environment}`), connection.read_only && t('environment.readOnly')];
+    const databases = isConnected(connection.id) ? explorerDatabases(state.databases[connection.id], state.connections) : [];
+    if (!databases.length) return [{ label: label(connection.id, connectionOptionName(connection), ...details, !isConnected(connection.id) && t('switcher.connect')), action: () => void chooseConnection(connection.id) }];
+    return databases.map((database) => ({
+      label: label(database.sessionId, `${connection.label} / ${database.name}`, ...details),
+      action: () => void chooseDatabase(connection.id, database),
+    }));
+  });
   openContextMenu({ x: bounds.left, y: bounds.bottom + 6, label: t('switcher.title'), items: [...items, ...(items.length ? [null] : []), { label: t('switcher.manage'), action: () => switchView('connections') }], returnFocus: button });
+}
+
+async function chooseDatabase(connectionId, database) {
+  const id = database.open ? database.sessionId : await openDatabase(connectionId, database.name);
+  if (id) await chooseConnection(id);
+}
+
+// A query with nothing typed yet follows the database picked in the tree; typed SQL never moves.
+function followTreeConnection(id) {
+  if (state.view !== 'query' || shownConnectionId() === id) return;
+  carryConnection('query', id);
+  syncConnectionMarkers();
 }
 
 function connectionRequest() {
@@ -1602,6 +1624,7 @@ function handleExplorerKeydown(event) {
 
 // Goes to an already loaded session without reading its schemas again.
 async function selectExplorerSession(id) {
+  followTreeConnection(id);
   if (explorerTrees.get(id)?.dataset.loaded !== 'true') { await openExplorer(id); return; }
   if (state.selectedConnectionId !== id) selectExplorerSchema(id, null);
   explorerCollapsed.delete(`session:${id}`);
@@ -1644,6 +1667,7 @@ async function openDatabase(id, database) {
     renderQueryConnections();
     renderAdvancedConnections();
     if (request !== state.explorerConnectionRequest) { renderExplorerConnections(); return session.id; }
+    followTreeConnection(session.id);
     await openExplorer(session.id);
     return session.id;
   } catch (error) {
@@ -5686,7 +5710,7 @@ byId('command-search').addEventListener('keydown', moveCommandSelection);
 byId('command-search').addEventListener('input', (event) => renderCommandPalette(event.target.value));
 document.addEventListener('keydown', (event) => {
   if ((event.ctrlKey || event.metaKey) && ['k', 'p'].includes(event.key.toLowerCase())) { event.preventDefault(); openCommandPalette(); }
-  if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 't') { event.preventDefault(); switchView('query'); showQueryWorkspaceSection('editor'); newQueryTab(); }
+  if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 't') { event.preventDefault(); const id = shownConnectionId(); switchView('query'); showQueryWorkspaceSection('editor'); newQueryTab(id); }
   if (event.key === 'F8') { event.preventDefault(); switchView('query'); showQueryWorkspaceSection('editor'); runQuery(); }
   if (event.key === 'F10' && !event.shiftKey) { event.preventDefault(); switchView('query'); showQueryWorkspaceSection('editor'); runQuery('explain'); }
   if (event.key === 'Escape' && !byId('ai-review-dialog').hidden) { event.preventDefault(); closeAiReviewDialog(); }
@@ -5773,7 +5797,7 @@ byId('sql-editor').addEventListener('keydown', (event) => {
 byId('open-sql-file').addEventListener('click', () => void openSqlFile());
 byId('save-sql-file').addEventListener('click', () => void saveSqlFile());
 byId('save-sql-file-as').addEventListener('click', () => void saveSqlFile(true));
-byId('connection-switcher').addEventListener('click', openConnectionSwitcher);
+for (const id of ['connection-switcher', 'query-connection-button']) byId(id).addEventListener('click', (event) => openConnectionSwitcher(event.currentTarget));
 byId('theme-toggle').addEventListener('click', () => document.querySelector(`[data-theme-choice="${document.documentElement.dataset.theme === 'light' ? 'dark' : 'light'}"]`).click());
 bindActionMenus();
 bindSplitters();

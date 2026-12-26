@@ -1412,4 +1412,6 @@ export default Object.freeze({
   'dashboard.collecting': 'Collecting data…',
   'dashboard.noTables': 'No tables in this database',
   'sidebar.width': 'Object tree width',
+  'query.runsOn': 'Connection and database this query runs on',
+  'query.chooseConnection': 'Choose a connection',
 });

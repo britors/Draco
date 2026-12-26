@@ -1412,4 +1412,6 @@ export default Object.freeze({
   'dashboard.collecting': 'Coletando dados…',
   'dashboard.noTables': 'Nenhuma tabela neste banco',
   'sidebar.width': 'Largura da árvore de objetos',
+  'query.runsOn': 'Conexão e banco em que esta consulta executa',
+  'query.chooseConnection': 'Escolher conexão',
 });
