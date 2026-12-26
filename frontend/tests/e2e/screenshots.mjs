@@ -262,7 +262,19 @@ try {
   await session.click('[data-view="dashboard"]');
   await selectConnection(session, 'dashboard-connection');
   await session.waitFor('the dashboard', `return !document.querySelector('#dashboard-content .empty-state') && document.getElementById('dashboard-content').children.length > 0;`);
+  // The charts plot real samples, so the connection stays busy at a changing pace for a while.
+  await session.run(`
+    const id = document.getElementById('dashboard-connection').value;
+    let turn = 0;
+    window.busy = setInterval(() => {
+      turn += 1;
+      const calls = Math.round(3 + 2 * Math.sin(turn / 14));
+      for (let i = 0; i < calls; i += 1) void window.__TAURI__.core.invoke('dashboard', { id }).catch(() => {});
+    }, 400);
+  `);
+  await sleep(100_000);
   await capture(session, '04-dashboard');
+  await session.run('clearInterval(window.busy);');
 
   // 5. Programming workspace editing a PL/pgSQL function.
   await session.click('[data-view="programming"]');
@@ -285,6 +297,13 @@ try {
   await session.run(`document.getElementById('programming-editor').blur();`);
   await scrollTo(session, '.programming-editor-panel');
   await capture(session, '05-programming');
+
+  // 6. The SQL editor again, in the dark theme and with the schema open in the tree.
+  await openExplorerSchema(session);
+  await session.click('#theme-toggle');
+  await runSql(session, 'run-query', REPORT_QUERY);
+  await session.run(`document.getElementById('sql-editor').blur();`);
+  await capture(session, '06-dark-theme');
 } finally {
   if (fixtureCreated) await runSql(session, 'run-script', `DROP SCHEMA IF EXISTS ${SCHEMA} CASCADE`).catch(() => {});
   await session.quit();

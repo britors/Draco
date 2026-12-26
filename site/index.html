@@ -108,6 +108,7 @@
         <span>Draco <strong>Postgres</strong></span>
       </a>
       <nav class="site-nav" aria-label="Navegação principal">
+        <a href="#novidades">Novidades</a>
         <a href="#recursos">Recursos</a>
         <a href="#telas">Telas</a>
         <a href="#seguranca">Segurança</a>
@@ -141,29 +142,42 @@
           </ul>
         </div>
 
-        <div class="hero-visual" aria-hidden="true">
-          <img class="hero-logo" src="assets/draco-logo.png" alt="" width="220" height="220" fetchpriority="high">
-          <div class="mock-window">
-            <div class="mock-bar">
-              <span></span><span></span><span></span>
-              <em>query.sql — producao</em>
-            </div>
-<pre class="mock-code"><span class="k">SELECT</span> c.nome, <span class="f">count</span>(p.id) <span class="k">AS</span> pedidos
-  <span class="k">FROM</span> clientes c
-  <span class="k">JOIN</span> pedidos p <span class="k">ON</span> p.cliente_id = c.id
- <span class="k">WHERE</span> p.criado_em &gt;= <span class="s">'2026-01-01'</span>
- <span class="k">GROUP BY</span> c.nome
- <span class="k">ORDER BY</span> pedidos <span class="k">DESC</span>
- <span class="k">LIMIT</span> <span class="n">10</span>;</pre>
-            <div class="mock-grid">
-              <div class="row head"><span>nome</span><span>pedidos</span></div>
-              <div class="row"><span>Ana Souza</span><span>182</span></div>
-              <div class="row"><span>Bruno Lima</span><span>147</span></div>
-              <div class="row"><span>Carla Dias</span><span>139</span></div>
-            </div>
-            <div class="mock-status"><i></i>10 linhas · 12 ms</div>
+        <img class="hero-logo" src="assets/draco-logo.png" alt="" width="260" height="260" fetchpriority="high">
+      </div>
+      <div class="container">
+        <img class="hero-shot" src="assets/screenshots/06-dark-theme.png" alt="Draco Postgres no tema escuro: árvore de objetos, editor SQL e resultado na mesma tela" width="1600" height="900" fetchpriority="high">
+      </div>
+    </section>
+
+    <section class="section section-alt" id="novidades" aria-labelledby="novidades-title">
+      <div class="container">
+        <p class="eyebrow">Novidades</p>
+        <h2 id="novidades-title">Um espaço de trabalho novo, feito para o dia a dia</h2>
+        <p class="section-lead">Árvore, consultas e tabelas na mesma janela, com temas claro e escuro refeitos.</p>
+
+        <div class="news-row">
+          <div>
+            <h3>Tudo ao alcance, sem trocar de tela</h3>
+            <p>A árvore de objetos acompanha todas as telas. Consultas e tabelas abertas viram abas, e cada área muda de tamanho arrastando a divisória.</p>
           </div>
+          <img src="assets/screenshots/02-table-detail.png" alt="Tabela aberta em uma aba, ao lado da árvore de objetos" width="1600" height="900" loading="lazy">
         </div>
+        <div class="news-row">
+          <div>
+            <h3>Painel ao vivo</h3>
+            <p>Transações por segundo, conexões por estado, uso do limite do servidor e as maiores tabelas. O app só consulta o banco enquanto o painel está visível.</p>
+          </div>
+          <img src="assets/screenshots/04-dashboard.png" alt="Painel com gráficos de transações, conexões e maiores tabelas" width="1600" height="900" loading="lazy">
+        </div>
+
+        <ul class="news-list">
+          <li><strong>Todos os seus bancos.</strong> A árvore mostra os bancos que o seu usuário pode acessar no servidor, sem criar uma conexão para cada um.</li>
+          <li><strong>Conexão em cada aba.</strong> Escolha o banco ao lado do botão Executar. O SQL já digitado nunca muda de banco sozinho.</li>
+          <li><strong>Plano em árvore.</strong> O <code>EXPLAIN</code> destaca as etapas mais caras da consulta.</li>
+          <li><strong>Instrução sob o cursor.</strong> Execute só o trecho em que você está e abra ou salve arquivos <code>.sql</code>.</li>
+          <li><strong>Filtro e ordenação.</strong> Os dados da tabela são filtrados e ordenados no servidor, não só na página visível.</li>
+          <li><strong>Sessões sob controle.</strong> Veja quem está conectado e encerre uma sessão travada, sempre com confirmação.</li>
+        </ul>
       </div>
     </section>
 
@@ -179,28 +193,28 @@
               <svg viewBox="0 0 24 24"><path d="M4 6h16M4 12h10M4 18h7"/><path d="m16 15 3 3-3 3"/></svg>
             </div>
             <h3>Editor SQL completo</h3>
-            <p>Abas, highlighting, autocomplete a partir do schema, execução de query ou script, <code>EXPLAIN</code> e cancelamento direcionado ao backend da operação.</p>
+            <p>Abas com conexão própria, autocomplete a partir do schema, execução da instrução sob o cursor ou do script, plano em árvore e arquivos <code>.sql</code>.</p>
           </article>
           <article class="feature">
             <div class="feature-icon" aria-hidden="true">
               <svg viewBox="0 0 24 24"><path d="M4 5h6v6H4zM14 13h6v6h-6z"/><path d="M7 11v5h7M17 13V8h-7"/></svg>
             </div>
-            <h3>Explorer e ERD</h3>
-            <p>Navegação lazy por schemas, tabelas, views, funções, procedures, sequences e triggers, busca global e diagrama ER navegável.</p>
+            <h3>Árvore de objetos e ERD</h3>
+            <p>Todos os bancos acessíveis do servidor, com schemas, tabelas, views, funções, procedures, sequences e triggers, busca global e diagrama ER navegável.</p>
           </article>
           <article class="feature">
             <div class="feature-icon" aria-hidden="true">
               <svg viewBox="0 0 24 24"><path d="M3 4h18v16H3z"/><path d="M3 10h18M9 4v16"/></svg>
             </div>
             <h3>Grid de resultados</h3>
-            <p>Resultados virtualizados, detalhe de linha, cópia TSV, exportação CSV/JSON e edição paginada por chave primária.</p>
+            <p>Resultados virtualizados, detalhe de linha, cópia TSV, exportação CSV/JSON, filtro e ordenação no servidor e edição por chave primária.</p>
           </article>
           <article class="feature">
             <div class="feature-icon" aria-hidden="true">
               <svg viewBox="0 0 24 24"><path d="M12 3 4 7v5c0 4.5 3.4 8.3 8 9 4.6-.7 8-4.5 8-9V7z"/><path d="m9 12 2 2 4-4"/></svg>
             </div>
             <h3>Administração</h3>
-            <p>Dashboard, Activity/Locks, roles, extensões, <code>pg_cron</code>, <code>pg_stat_statements</code> e manutenção com <code>VACUUM</code>/<code>ANALYZE</code>.</p>
+            <p>Painel com gráficos ao vivo, sessões e bloqueios, roles, extensões, <code>pg_cron</code>, <code>pg_stat_statements</code> e manutenção com <code>VACUUM</code>/<code>ANALYZE</code>.</p>
           </article>
           <article class="feature">
             <div class="feature-icon" aria-hidden="true">
@@ -228,7 +242,7 @@
               <svg viewBox="0 0 24 24"><path d="M3 12h4l2-5 4 10 2-5h6"/></svg>
             </div>
             <h3>Túnel SSH nativo</h3>
-            <p>SSH e jump host feitos em processo com <code>russh</code>, sem chamar o executável <code>ssh</code>. TLS via <code>rustls</code>.</p>
+            <p>SSH e jump host feitos em processo com <code>russh</code>, sem chamar o executável <code>ssh</code>. TLS via <code>rustls</code>, com verificação opcional do certificado do servidor.</p>
           </article>
         </div>
       </div>
@@ -246,16 +260,8 @@
             <figcaption>Editor SQL com destaque de sintaxe e grade de resultados</figcaption>
           </figure>
           <figure class="shot">
-            <img src="assets/screenshots/02-table-detail.png" alt="Detalhe de uma tabela com linhas paginadas e ações de manutenção" width="1600" height="900" loading="lazy">
-            <figcaption>Detalhe da tabela com linhas editáveis</figcaption>
-          </figure>
-          <figure class="shot">
             <img src="assets/screenshots/03-erd.png" alt="Diagrama entidade-relacionamento de um schema" width="1600" height="900" loading="lazy">
             <figcaption>Diagrama entidade-relacionamento</figcaption>
-          </figure>
-          <figure class="shot">
-            <img src="assets/screenshots/04-dashboard.png" alt="Dashboard com indicadores do banco e as maiores tabelas" width="1600" height="900" loading="lazy">
-            <figcaption>Dashboard com a saúde do banco</figcaption>
           </figure>
           <figure class="shot">
             <img src="assets/screenshots/05-programming.png" alt="Área Programming editando uma função PL/pgSQL" width="1600" height="900" loading="lazy">
