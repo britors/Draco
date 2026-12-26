@@ -58,7 +58,8 @@ A bridge registrada em `src-tauri/src/main.rs` oferece:
   `.pgpass`/`pg_service.conf` (senhas só no keyring, cada conexão testada antes de salvar), incluindo SSH/jump host, ambiente (desenvolvimento/homologação/
   produção, com marcação visual) e modo somente leitura
   (`default_transaction_read_only`); escrita em produção pede o nome da conexão;
-- Explorer lazy de schemas, tabelas, views, funções, procedures, sequences e
+- Explorer com todos os bancos em que a role tem `CONNECT` (cada um abre uma sessão própria,
+  `<conexão>::<banco>`) e, em cada banco, árvore lazy de schemas, tabelas, views, funções, procedures, sequences e
   triggers, mais busca global;
 - Editor SQL com abas, seleção/buffer completo, execução de query ou script,
   `EXPLAIN` sem `ANALYZE`, cancelamento por `operationId`, highlighting local e

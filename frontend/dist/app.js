@@ -2,7 +2,7 @@ import { resultRowToText, resultToTsv, serializeResult } from './result-export.j
 import { highlightSqlIncremental } from './sql-highlight.js';
 import { applySuggestion, buildCompletionIndex, suggest } from './sql-autocomplete.js';
 import { visibleRange } from './virtual-list.js';
-import { groupSchemaObjects, schemaObjectSql } from './explorer-navigation.js';
+import { explorerDatabases, groupSchemaObjects, schemaObjectSql } from './explorer-navigation.js';
 import { clampResultColumnWidth } from './result-columns.js';
 import { AI_QUERY_REVIEW_FOCUSES, buildAiQueryReviewMessage } from './ai-query-review.js';
 import { assembleFunctionDdl, formatFunctionParameters, parseFunctionParameters, sliceFunctionDdl } from './function-ddl.js';
@@ -54,7 +54,7 @@ const currentWindow = window.__TAURI__?.window?.getCurrentWindow?.();
 const t = createTranslator(resolveLocale(navigator.languages?.length ? navigator.languages : [navigator.language]));
 document.documentElement.lang = t.locale;
 applyTranslations(document, t);
-const state = { connections: [], selectedConnectionId: null, selectedSchema: null, explorerFilter: '', explorerFilterRequest: 0, explorerConnectionRequest: 0, lastTested: null, result: null, currentQueryId: null, currentQueryOperationId: null, cancelRequested: false, currentOperationId: null, preferences: { version: '2.3.1', theme: 'dark', accent: 'coral', check_updates_on_startup: true, programming_workspace: null, notify_long_operations: true }, releaseUrl: '', queryTabs: [{ id: 1, label: t('query.tabLabel', { number: 1 }), sql: '' }], currentQueryTabId: 1 };
+const state = { connections: [], databases: {}, selectedConnectionId: null, selectedSchema: null, explorerFilter: '', explorerFilterRequest: 0, explorerConnectionRequest: 0, lastTested: null, result: null, currentQueryId: null, currentQueryOperationId: null, cancelRequested: false, currentOperationId: null, preferences: { version: '2.3.1', theme: 'dark', accent: 'coral', check_updates_on_startup: true, programming_workspace: null, notify_long_operations: true }, releaseUrl: '', queryTabs: [{ id: 1, label: t('query.tabLabel', { number: 1 }), sql: '' }], currentQueryTabId: 1 };
 let dialogResolver = null;
 let aiReviewRequest = null;
 let aiReviewReturnFocus = null;
@@ -823,15 +823,21 @@ function clearCredentials() {
   byId('jump-password').value = '';
 }
 
+// Sessions in other databases are listed with the connections, so every selector offers them, but
+// only saved connections can be edited or deleted.
+function savedConnections() {
+  return state.connections.filter((connection) => !connection.parent_id);
+}
+
 function renderConnections() {
   const list = byId('connection-list');
   list.replaceChildren();
-  byId('connection-count').textContent = t('connections.count', { count: state.connections.length });
+  byId('connection-count').textContent = t('connections.count', { count: savedConnections().length });
   if (state.connectionsError) {
     list.append(errorState(t('connections.damagedTitle'), errorMessage(state.connectionsError, t)));
     return;
   }
-  if (!state.connections.length) {
+  if (!savedConnections().length) {
     const empty = document.createElement('div');
     empty.className = 'empty-state';
     const title = document.createElement('strong');
@@ -842,7 +848,7 @@ function renderConnections() {
     list.append(empty);
     return;
   }
-  const connections = [...state.connections].sort((left, right) => Number(right.favorite) - Number(left.favorite));
+  const connections = savedConnections().sort((left, right) => Number(right.favorite) - Number(left.favorite));
   for (const connection of connections) {
     const card = document.createElement('article');
     card.className = 'connection-card';
@@ -934,6 +940,16 @@ async function refreshConnections() {
     if (error?.code !== 'storage_damaged') throw error;
     state.connections = [];
     state.connectionsError = error;
+  }
+  for (const id of Object.keys(state.databases)) {
+    if (connectionById(id)?.state !== 'connected') delete state.databases[id];
+  }
+  if (state.selectedConnectionId && !connectionById(state.selectedConnectionId)) {
+    state.selectedConnectionId = null;
+    state.selectedSchema = null;
+    byId('explorer-status').textContent = '';
+    byId('explorer-tree').replaceChildren(errorState(t('explorer.sessionClosed'), t('explorer.sessionClosedHint')));
+    updateExplorerObjectActions();
   }
   renderConnections();
   renderExplorerConnections();
@@ -1165,21 +1181,93 @@ async function saveCurrentConnection(event) {
 function renderExplorerConnections() {
   const pane = byId('explorer-connections');
   pane.replaceChildren();
-  for (const connection of state.connections) {
+  const selectedParent = connectionById(state.selectedConnectionId)?.parent_id;
+  for (const connection of savedConnections()) {
     const item = document.createElement('button');
     item.type = 'button';
-    item.className = `tree-item ${state.selectedConnectionId === connection.id ? 'selected' : ''}`;
+    item.className = `tree-item ${[state.selectedConnectionId, selectedParent].includes(connection.id) ? 'selected' : ''}`;
     const name = document.createElement('span');
     name.textContent = connection.label;
     item.append(name, ...connectionBadges(connection));
     item.addEventListener('click', () => openExplorer(connection.id));
     pane.append(item);
+    if (connection.state === 'connected' && state.databases[connection.id]) pane.append(explorerDatabaseList(connection));
   }
-  if (!state.connections.length) {
+  if (!savedConnections().length) {
     const empty = document.createElement('div');
     empty.className = 'empty-state';
     empty.textContent = t('explorer.noConnections');
     pane.append(empty);
+  }
+}
+
+function explorerDatabaseList(connection) {
+  const list = document.createElement('div');
+  list.className = 'tree-children explorer-databases';
+  list.setAttribute('role', 'group');
+  list.setAttribute('aria-label', t('explorer.databasesOf', { name: connection.label }));
+  for (const database of explorerDatabases(state.databases[connection.id], state.connections, state.selectedConnectionId)) {
+    const row = document.createElement('div');
+    row.className = 'explorer-database';
+    const item = document.createElement('button');
+    item.type = 'button';
+    item.className = `tree-item ${database.selected ? 'selected' : ''}`;
+    if (database.selected) item.setAttribute('aria-current', 'true');
+    const name = document.createElement('span');
+    name.className = 'tree-item-label';
+    name.textContent = database.name;
+    name.title = database.name;
+    item.append(name);
+    if (database.current || database.open) {
+      const marker = document.createElement('small');
+      marker.textContent = t(database.current ? 'explorer.databaseCurrent' : 'explorer.databaseOpen');
+      item.append(marker);
+    }
+    item.addEventListener('click', () => (database.open ? openExplorer(database.sessionId) : openDatabase(connection.id, database.name)));
+    row.append(item);
+    if (database.open && !database.current) {
+      const close = document.createElement('button');
+      close.type = 'button';
+      close.className = 'button small';
+      close.textContent = '×';
+      close.title = t('explorer.closeDatabase', { name: database.name });
+      close.setAttribute('aria-label', close.title);
+      close.addEventListener('click', () => void disconnect(database.sessionId));
+      row.append(close);
+    }
+    list.append(row);
+  }
+  return list;
+}
+
+// The list is an addition to the Explorer: when it cannot be read, the connection's own database
+// still works as before.
+async function loadExplorerDatabases(id) {
+  try {
+    state.databases[id] = await invoke('list_databases', { id });
+  } catch {
+    delete state.databases[id];
+  }
+  renderExplorerConnections();
+}
+
+async function openDatabase(id, database) {
+  const request = ++state.explorerConnectionRequest;
+  byId('explorer-status').textContent = t('explorer.openingDatabase', { name: database });
+  try {
+    const session = await invoke('open_database', { id, database });
+    const others = state.connections.filter((item) => item.id !== session.id);
+    const parent = others.findIndex((item) => item.id === id);
+    others.splice(parent + 1, 0, session);
+    state.connections = others;
+    renderQueryConnections();
+    renderAdvancedConnections();
+    if (request !== state.explorerConnectionRequest) { renderExplorerConnections(); return; }
+    await openExplorer(session.id);
+  } catch (error) {
+    if (request !== state.explorerConnectionRequest) return;
+    byId('explorer-status').textContent = connectionById(state.selectedConnectionId)?.label || '';
+    await showAlert(t('explorer.openDatabaseFailedHint'), t('explorer.openDatabaseFailed', { name: database }));
   }
 }
 
@@ -4554,6 +4642,7 @@ async function openExplorer(id) {
   }
   byId('explorer-status').textContent = current.label;
   updateExplorerObjectActions();
+  void loadExplorerDatabases(current.parent_id || current.id);
   const tree = byId('explorer-tree');
   tree.replaceChildren();
   const loading = document.createElement('div');

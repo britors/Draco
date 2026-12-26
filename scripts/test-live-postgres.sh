@@ -11,4 +11,5 @@ export DRACO_TEST_CONN_ID DRACO_TEST_HOST DRACO_TEST_DB DRACO_TEST_USER
 
 pg_isready -h "$DRACO_TEST_HOST" -p 5432
 cargo test -p draco-core --test live_postgres -- --ignored --nocapture
-cargo test -p draco-app --test live_postgres -- --ignored --nocapture
+# These tests save temporary connections in the same file, so they cannot run in parallel.
+cargo test -p draco-app --test live_postgres -- --ignored --nocapture --test-threads=1

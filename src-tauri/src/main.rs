@@ -8,8 +8,8 @@ use draco_app::{
     AssistantMessageView, AssistantReplyView, BackupFormat, BackupOptionsInput, BrowseTableView,
     CompletionDataView, ConnectionImportPreviewView, ConnectionImportResultView,
     ConnectionImportSource, ConnectionInput, ConnectionView, CreateRoleInput, CreateTableInput,
-    CronJobInput, CronJobRunView, CronJobsView, DashboardView, DeleteTableRowInput, ErdView,
-    ExtensionsView, FileAuthorizationPurpose, FinishedOperation, FunctionDefinitionView,
+    CronJobInput, CronJobRunView, CronJobsView, DashboardView, DatabaseView, DeleteTableRowInput,
+    ErdView, ExtensionsView, FileAuthorizationPurpose, FinishedOperation, FunctionDefinitionView,
     GithubBranch, GithubConnection, GithubPullRequest, GithubRepository, GithubSettings, Health,
     HistoryView, InsertTableRowInput, OperationOutcome, ParsedConnectionUrlView, PreferencesView,
     QueryResult, QueryStatsView, ReplicationStatus, RestoreOptionsInput, RoleView, SchemaDiffInput,
@@ -401,6 +401,26 @@ fn rename_snippet(
     name: String,
 ) -> Result<(), CommandError> {
     state.rename_snippet(&id, &name).map_err(Into::into)
+}
+
+#[tauri::command]
+async fn list_databases(
+    state: State<'_, Application>,
+    id: String,
+) -> Result<Vec<DatabaseView>, CommandError> {
+    state.list_databases(&id).await.map_err(Into::into)
+}
+
+#[tauri::command]
+async fn open_database(
+    state: State<'_, Application>,
+    id: String,
+    database: String,
+) -> Result<ConnectionView, CommandError> {
+    state
+        .open_database(&id, &database)
+        .await
+        .map_err(Into::into)
 }
 
 #[tauri::command]
@@ -1504,6 +1524,8 @@ fn builder() -> tauri::Builder<tauri::Wry> {
             save_snippet,
             delete_snippet,
             rename_snippet,
+            list_databases,
+            open_database,
             list_schemas,
             list_tables,
             list_schema_objects,

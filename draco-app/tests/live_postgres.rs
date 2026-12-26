@@ -574,3 +574,91 @@ async fn table_import_is_transactional() {
         Err(payload) => std::panic::resume_unwind(payload),
     }
 }
+
+#[tokio::test]
+#[ignore]
+async fn other_databases_open_as_sessions_of_the_same_connection() {
+    let password = secrets::get_password(&env("DRACO_TEST_CONN_ID"))
+        .await
+        .expect("source password available in Secret Service");
+    let id = format!("draco-live-databases-{}", std::process::id());
+    let database = format!("draco_live_db_{}", std::process::id());
+    let app = Application::new();
+    let scenario = AssertUnwindSafe(async {
+        app.save_connection_with_secrets(
+            live_input(&id, "Live databases", false),
+            Some(&password),
+            None,
+            None,
+        )
+        .await
+        .expect("save connection");
+        app.connect(&id, &password, 30_000, None, None)
+            .await
+            .expect("connect");
+        app.execute_query(&id, &format!("CREATE DATABASE {database}"))
+            .await
+            .expect("create the second database");
+
+        let databases = app.list_databases(&id).await.expect("list databases");
+        assert!(databases.iter().all(|view| view.name != "template0"));
+        let current = databases.iter().find(|view| view.current).unwrap();
+        assert_eq!(
+            (&current.name, &current.session_id),
+            (&env("DRACO_TEST_DB"), &id)
+        );
+        assert!(databases.iter().any(|view| view.name == database));
+
+        let session = app.open_database(&id, &database).await.expect("open");
+        assert_eq!(session.parent_id.as_deref(), Some(id.as_str()));
+        assert_eq!(session.label, format!("Live databases / {database}"));
+        let row = app
+            .execute_query(&session.id, "SELECT current_database()::text AS name")
+            .await
+            .expect("query the other database");
+        assert_eq!(row.rows[0]["name"], database.as_str());
+        app.execute_script(&session.id, "CREATE SCHEMA only_here")
+            .await
+            .expect("write in the other database");
+        let has_schema = |schemas: Vec<draco_app::SchemaView>| {
+            schemas.iter().any(|schema| schema.name == "only_here")
+        };
+        assert!(has_schema(app.list_schemas(&session.id).await.unwrap()));
+        assert!(!has_schema(app.list_schemas(&id).await.unwrap()));
+        let listed = app.list_connections().await.unwrap();
+        assert!(listed.iter().any(|view| view.id == session.id));
+
+        // A session is never saved or deleted as a connection, and an unknown database is refused.
+        assert!(app
+            .save_connection(live_input(&session.id, "x", false))
+            .await
+            .is_err());
+        assert!(app.delete_connection(&session.id).await.is_err());
+        assert!(app.open_database(&id, "draco_missing").await.is_err());
+
+        app.disconnect(&session.id)
+            .await
+            .expect("close the session");
+        assert!(app.list_schemas(&session.id).await.is_err());
+        assert!(app.list_schemas(&id).await.is_ok());
+        app.open_database(&id, &database).await.expect("reopen");
+        app.disconnect(&id).await.expect("close the connection");
+        assert!(app.list_schemas(&session.id).await.is_err());
+    })
+    .catch_unwind()
+    .await;
+
+    let _ = app.connect(&id, &password, 30_000, None, None).await;
+    let dropped = app
+        .execute_query(
+            &id,
+            &format!("DROP DATABASE IF EXISTS {database} WITH (FORCE)"),
+        )
+        .await;
+    let removed = app.delete_connection(&id).await;
+    if let Err(panic) = scenario {
+        std::panic::resume_unwind(panic);
+    }
+    dropped.expect("drop the second database");
+    removed.expect("remove the temporary connection");
+}

@@ -244,8 +244,11 @@ impl SshTunnel {
             accept_task,
         })
     }
+}
 
-    pub fn close(&self) {
+/// The tunnel is shared by every database session of a connection and closes with the last one.
+impl Drop for SshTunnel {
+    fn drop(&mut self) {
         self.accept_task.abort();
     }
 }

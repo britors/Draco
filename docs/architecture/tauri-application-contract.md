@@ -37,6 +37,14 @@ Esse contrato é deliberadamente pequeno para ser usado pelo smoke test do shell
 `updates_managed` é `true` dentro de um Flatpak, onde a loja entrega as atualizações; nesse caso
 o frontend não oferece nem roda a checagem de release do GitHub.
 
+## Sessões em outros bancos
+
+Uma sessão do PostgreSQL enxerga só o banco em que se conectou. `open_database` cria uma sessão
+derivada da conexão salva, com id `<conexão>::<banco>`, que todos os comandos aceitam no lugar do id
+da conexão. Ela herda ambiente e modo somente leitura, tem histórico e conversa do Assistente
+próprios e nunca é salva, editada ou excluída. `disconnect` com o id dela fecha só aquele banco;
+desconectar, excluir ou mudar o destino da conexão fecha todos.
+
 ## Contrato de query
 
 Cada execução é independente. Se o SQL deixar uma transação aberta (`BEGIN` sem `COMMIT`), o backend
@@ -146,7 +154,9 @@ O shell inicial em `src-tauri` expõe:
 | `github_commit_file` | criar ou atualizar o arquivo da definição na branch selecionada |
 | `github_compare` | obter o diff nativo entre duas branches do repositório |
 | `github_create_pull_request` | abrir um pull request da branch de trabalho para a base selecionada |
-| `list_connections` | listar metadados e estados |
+| `list_connections` | listar metadados e estados; sessões abertas em outros bancos vêm junto, com `parent_id` |
+| `list_databases` | listar os bancos em que a role tem `CONNECT`, sem templates, com o `session_id` de cada um |
+| `open_database` | abrir uma sessão em outro banco com a mesma credencial e o mesmo túnel SSH (pool de 2) |
 | `save_connection` / `delete_connection` | persistir metadados sem senha, incluindo `environment` (`development`/`staging`/`production` ou ausente) e `read_only`; mudar `read_only` fecha a sessão ativa |
 | `connect_stored` / `disconnect` | ciclo de vida usando o Secret Service no backend |
 | `test_connection` | testar draft e credenciais antes de persistir |
