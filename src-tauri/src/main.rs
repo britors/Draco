@@ -904,6 +904,19 @@ async fn replication_status(
 }
 
 #[tauri::command]
+async fn terminate_session(
+    state: State<'_, Application>,
+    id: String,
+    pid: i32,
+    backend_start: String,
+) -> Result<(), CommandError> {
+    state
+        .terminate_session(&id, pid, &backend_start)
+        .await
+        .map_err(Into::into)
+}
+
+#[tauri::command]
 async fn cancel_activity(
     state: State<'_, Application>,
     id: String,
@@ -1735,6 +1748,7 @@ fn builder() -> tauri::Builder<tauri::Wry> {
             admin,
             replication_status,
             cancel_activity,
+            terminate_session,
             list_cron_jobs,
             create_cron_job,
             update_cron_job,

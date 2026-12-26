@@ -838,3 +838,101 @@ async fn editor_results_carry_column_types_and_server_notices() {
         std::panic::resume_unwind(panic);
     }
 }
+
+#[tokio::test]
+#[ignore]
+async fn table_sql_recreates_the_table_and_sessions_are_terminated() {
+    let password = secrets::get_password(&env("DRACO_TEST_CONN_ID"))
+        .await
+        .expect("source password available in Secret Service");
+    let id = format!("draco-live-ddl-{}", std::process::id());
+    let locked = format!("draco-live-ddl-ro-{}", std::process::id());
+    let schema = format!("draco_live_ddl_{}", std::process::id());
+    let app = Application::new();
+    let scenario = AssertUnwindSafe(async {
+        for (id, read_only) in [(&id, false), (&locked, true)] {
+            app.save_connection(live_input(id, "Live DDL", read_only))
+                .await
+                .expect("save connection");
+            app.connect(id, &password, 30_000, None, None)
+                .await
+                .expect("connect");
+        }
+        app.execute_script(
+            &id,
+            &format!(
+                "CREATE SCHEMA {schema}; SET search_path = {schema}; \
+                 CREATE TABLE base (note text); \
+                 CREATE UNLOGGED TABLE \"Order\" (id int GENERATED ALWAYS AS IDENTITY PRIMARY KEY, \
+                     qty int NOT NULL DEFAULT 1 CHECK (qty > 0), twice int GENERATED ALWAYS AS (qty * 2) STORED) INHERITS (base); \
+                 CREATE INDEX order_qty ON \"Order\" (qty DESC) WHERE qty > 5; \
+                 COMMENT ON TABLE \"Order\" IS 'it''s'; COMMENT ON COLUMN \"Order\".qty IS 'how many'; \
+                 CREATE TABLE logs (id int, day date, PRIMARY KEY (id, day)) PARTITION BY RANGE (day); \
+                 CREATE INDEX ON logs (day); \
+                 CREATE TABLE logs_26 PARTITION OF logs FOR VALUES FROM ('2026-01-01') TO ('2027-01-01'); \
+                 CREATE INDEX logs_26_id ON logs_26 (id); \
+                 CREATE MATERIALIZED VIEW counted AS SELECT count(*) AS n FROM logs; RESET search_path;"
+            ),
+        )
+        .await
+        .expect("fixture");
+        let ddl = async |table: &str| app.table_detail(&id, &schema, table).await.expect("detail").ddl;
+        for table in ["Order", "logs_26"] {
+            let before = ddl(table).await;
+            app.execute_script(&id, &format!("DROP TABLE {schema}.\"{table}\"; {before}"))
+                .await
+                .unwrap_or_else(|error| panic!("{error}: {before}"));
+            assert_eq!(ddl(table).await, before);
+        }
+        let order = ddl("Order").await;
+        for part in ["UNLOGGED", "INHERITS", "IDENTITY", "STORED", "WHERE (qty > 5)", "'it''s'", "how many"] {
+            assert!(order.contains(part), "{part}: {order}");
+        }
+        let partition = ddl("logs_26").await;
+        assert!(partition.contains("PARTITION OF") && partition.contains("logs_26_id"));
+        assert_eq!(partition.matches("CREATE INDEX").count(), 1, "{partition}");
+        assert!(ddl("counted").await.starts_with("CREATE MATERIALIZED VIEW"));
+
+        // A session of the other connection waits, is found and is closed.
+        let waiting = app.execute_query(&locked, "SELECT pg_sleep(20) /* draco victim */");
+        let closing = async {
+            for _ in 0..50 {
+                tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+                let admin = app.admin(&id).await.expect("admin");
+                let found = admin.activity.as_array().and_then(|rows| {
+                    rows.iter()
+                        .find(|row| {
+                            row["state"] == "active"
+                                && row["query"].as_str().is_some_and(|sql| sql.contains("draco victim"))
+                        })
+                        .cloned()
+                });
+                if let Some(row) = found {
+                    let pid = row["pid"].as_i64().expect("pid") as i32;
+                    let start = row["backend_start"].as_str().expect("start").to_string();
+                    assert!(matches!(
+                        app.terminate_session(&locked, pid, &start).await,
+                        Err(draco_app::ApplicationError::ReadOnly(_))
+                    ));
+                    assert!(app.terminate_session(&id, pid, "1.5").await.is_err());
+                    app.terminate_session(&id, pid, &start).await.expect("terminate");
+                    return;
+                }
+            }
+            panic!("the waiting session was not listed");
+        };
+        let (waited, ()) = tokio::join!(waiting, closing);
+        assert!(waited.is_err(), "the closed session kept running");
+        app.execute_query(&locked, "SELECT 1").await.expect("the pool opens another session");
+    })
+    .catch_unwind()
+    .await;
+    let _ = app
+        .execute_script(&id, &format!("DROP SCHEMA IF EXISTS {schema} CASCADE"))
+        .await;
+    let _ = app.delete_connection(&id).await;
+    let _ = app.delete_connection(&locked).await;
+    if let Err(panic) = scenario {
+        std::panic::resume_unwind(panic);
+    }
+}

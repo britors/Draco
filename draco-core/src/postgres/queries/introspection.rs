@@ -342,7 +342,12 @@ pub async fn get_table_ddl(driver: &PostgresDriver, schema: &str, table: &str) -
     let q_schema = quote_ident(schema);
     let q_table = quote_ident(table);
 
-    if relkind == "v" {
+    if relkind == "r" || relkind == "p" {
+        if let Some(script) = super::get_table_script(driver, schema, table).await? {
+            return Ok(script);
+        }
+    }
+    if relkind == "v" || relkind == "m" {
         let rows = driver
             .query(
                 "SELECT pg_get_viewdef($1::oid, true) AS definition",
@@ -354,7 +359,12 @@ pub async fn get_table_ddl(driver: &PostgresDriver, schema: &str, table: &str) -
             .map(|row| get_str(row, "definition"))
             .unwrap_or_default();
         return Ok(format!(
-            "CREATE OR REPLACE VIEW {q_schema}.{q_table} AS\n{};",
+            "CREATE {} {q_schema}.{q_table} AS\n{};",
+            if relkind == "m" {
+                "MATERIALIZED VIEW"
+            } else {
+                "OR REPLACE VIEW"
+            },
             definition.trim_end_matches(';')
         ));
     }
