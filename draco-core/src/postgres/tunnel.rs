@@ -5,9 +5,8 @@
 
 use std::sync::Arc;
 
-use async_trait::async_trait;
 use russh::client::{self, Handle};
-use russh::keys::key::PublicKey;
+use russh::keys::{known_hosts, PrivateKeyWithHashAlg, PublicKeyOrCertificate};
 use russh::Disconnect;
 use tokio::net::TcpListener;
 use tokio::task::JoinHandle;
@@ -20,7 +19,6 @@ struct ClientHandler {
     port: u16,
 }
 
-#[async_trait]
 impl client::Handler for ClientHandler {
     type Error = russh::Error;
 
@@ -29,13 +27,27 @@ impl client::Handler for ClientHandler {
     /// error on the known_hosts file fails closed.
     async fn check_server_key(
         &mut self,
-        server_public_key: &PublicKey,
+        server_key: &PublicKeyOrCertificate,
     ) -> std::result::Result<bool, Self::Error> {
-        match russh::keys::check_known_hosts(&self.host, self.port, server_public_key) {
+        // Host certificates would need `@cert-authority` entries, which known_hosts support here
+        // does not cover, so only plain host keys are accepted.
+        let PublicKeyOrCertificate::PublicKey {
+            key: server_public_key,
+            ..
+        } = server_key
+        else {
+            tracing::warn!(
+                "SSH host certificate refused for {}:{}",
+                self.host,
+                self.port
+            );
+            return Ok(false);
+        };
+        match known_hosts::check_known_hosts(&self.host, self.port, server_public_key) {
             Ok(true) => Ok(true),
             Ok(false) => {
                 if let Err(err) =
-                    russh::keys::learn_known_hosts(&self.host, self.port, server_public_key)
+                    known_hosts::learn_known_hosts(&self.host, self.port, server_public_key)
                 {
                     tracing::warn!(
                         "failed to record {}:{} in known_hosts: {err}",
@@ -69,16 +81,21 @@ async fn authenticate(
 ) -> Result<()> {
     let ok = if let Some(path) = key_path {
         let key = russh::keys::load_secret_key(path, password)?;
-        handle.authenticate_publickey(user, Arc::new(key)).await?
+        // RSA keys sign with the best hash the server announces; other keys ignore this.
+        let hash = if key.algorithm().is_rsa() {
+            handle.best_supported_rsa_hash().await?.flatten()
+        } else {
+            None
+        };
+        let key = PrivateKeyWithHashAlg::new(Arc::new(key), hash);
+        handle.authenticate_publickey(user, key).await?
     } else {
         handle
             .authenticate_password(user, password.unwrap_or_default())
             .await?
     };
-    if !ok {
-        return Err(CoreError::Other(format!(
-            "SSH authentication failed for {user}"
-        )));
+    if !ok.success() {
+        return Err(CoreError::SshAuthentication(user.to_string()));
     }
     Ok(())
 }
@@ -225,8 +242,11 @@ impl SshTunnel {
             accept_task,
         })
     }
+}
 
-    pub fn close(&self) {
+/// The tunnel is shared by every database session of a connection and closes with the last one.
+impl Drop for SshTunnel {
+    fn drop(&mut self) {
         self.accept_task.abort();
     }
 }

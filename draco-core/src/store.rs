@@ -2,10 +2,11 @@
 //! files under the XDG config directory. Passwords never live here; see `secrets`.
 
 use std::fs;
-use std::path::PathBuf;
+use std::io::{ErrorKind, Write};
+use std::path::{Path, PathBuf};
 
 use directories::ProjectDirs;
-use serde::{Deserialize, Serialize};
+use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::connection::DbConnection;
@@ -24,30 +25,100 @@ fn config_path(file_name: &str) -> PathBuf {
     dir.join(file_name)
 }
 
-fn read_toml<T: Default + serde::de::DeserializeOwned>(file_name: &str) -> T {
+/// Reads a file for display: a missing or damaged one counts as empty. Anything that saves what it
+/// read must use `read_for_update` instead.
+fn read_toml<T: Default + DeserializeOwned>(file_name: &str) -> T {
     match fs::read_to_string(config_path(file_name)) {
         Ok(raw) => toml::from_str(&raw).unwrap_or_default(),
         Err(_) => T::default(),
     }
 }
 
-/// Writes the file atomically: the content goes to a sibling temporary file that is then renamed
-/// over the target, so a reader (or a crash halfway through) never sees a truncated or partial
-/// TOML file that `read_toml` would silently treat as empty and the next save would overwrite.
+/// Reads a file whose contents are about to be changed and written back. Only a missing file counts
+/// as empty; a damaged or unreadable one is an error, so its contents are never overwritten.
+fn read_for_update<T: Default + DeserializeOwned>(file_name: &'static str) -> Result<T> {
+    read_for_update_at(&config_path(file_name), file_name)
+}
+
+fn read_for_update_at<T: Default + DeserializeOwned>(
+    path: &Path,
+    file_name: &'static str,
+) -> Result<T> {
+    let raw = match fs::read(path) {
+        Ok(raw) => raw,
+        Err(err) if err.kind() == ErrorKind::NotFound => return Ok(T::default()),
+        Err(err) => return Err(err.into()),
+    };
+    match std::str::from_utf8(&raw)
+        .ok()
+        .and_then(|text| toml::from_str(text).ok())
+    {
+        Some(data) => Ok(data),
+        None => {
+            keep_damaged_copy(path, &raw)?;
+            Err(CoreError::DamagedFile(file_name))
+        }
+    }
+}
+
+/// Like `read_for_update`, for files that can be rebuilt (preferences, history, counters): after a
+/// copy of the damaged file is kept, the caller starts over from an empty one.
+fn read_or_reset<T: Default + DeserializeOwned>(file_name: &'static str) -> Result<T> {
+    match read_for_update(file_name) {
+        Err(CoreError::DamagedFile(_)) => Ok(T::default()),
+        other => other,
+    }
+}
+
+/// Copies damaged contents to `<file>.damaged`, or to a numbered name when that one already holds
+/// different contents. Repeated failures on the same contents keep a single copy.
+fn keep_damaged_copy(path: &Path, raw: &[u8]) -> Result<()> {
+    for attempt in 1.. {
+        let suffix = if attempt == 1 {
+            ".damaged".to_string()
+        } else {
+            format!(".damaged-{attempt}")
+        };
+        let mut name = path.as_os_str().to_owned();
+        name.push(suffix);
+        let copy = PathBuf::from(name);
+        match fs::read(&copy) {
+            Ok(existing) if existing == raw => return Ok(()),
+            Ok(_) => continue,
+            Err(err) if err.kind() == ErrorKind::NotFound => return write_atomic(&copy, raw),
+            Err(err) => return Err(err.into()),
+        }
+    }
+    Ok(())
+}
+
 fn write_toml<T: Serialize>(file_name: &str, data: &T) -> Result<()> {
     let raw = toml::to_string_pretty(data)?;
-    let path = config_path(file_name);
-    let temp_path = path.with_file_name(format!(
-        "{file_name}.{}.{}.tmp",
-        std::process::id(),
-        Uuid::new_v4().simple()
-    ));
-    let result = fs::write(&temp_path, raw).and_then(|_| fs::rename(&temp_path, &path));
-    if result.is_err() {
-        let _ = fs::remove_file(&temp_path);
+    write_atomic(&config_path(file_name), raw.as_bytes())
+}
+
+/// Writes to a temporary file in the same directory and renames it over the target, so a crash or a
+/// full disk leaves either the old contents or the new ones, never a truncated file. A symbolic link
+/// is followed, and the permissions of an existing file are kept.
+fn write_atomic(path: &Path, contents: &[u8]) -> Result<()> {
+    let target = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let mut name = target.as_os_str().to_owned();
+    name.push(format!(".{}.tmp", Uuid::new_v4()));
+    let temporary = PathBuf::from(name);
+    let written = (|| -> std::io::Result<()> {
+        let mut file = fs::File::create_new(&temporary)?;
+        if let Ok(metadata) = fs::metadata(&target) {
+            file.set_permissions(metadata.permissions())?;
+        }
+        file.write_all(contents)?;
+        file.sync_all()?;
+        drop(file);
+        fs::rename(&temporary, &target)
+    })();
+    if written.is_err() {
+        let _ = fs::remove_file(&temporary);
     }
-    result?;
-    Ok(())
+    Ok(written?)
 }
 
 // ── Connections ──────────────────────────────────────────────────────────────────
@@ -62,6 +133,12 @@ pub fn list_connections() -> Vec<DbConnection> {
     read_toml::<ConnectionsFile>("connections.toml").connections
 }
 
+/// Fails when the saved connections exist but cannot be read, so the UI can say so instead of
+/// showing an empty list.
+pub fn check_connections() -> Result<()> {
+    read_for_update::<ConnectionsFile>("connections.toml").map(|_| ())
+}
+
 pub fn get_connection(id: &str) -> Option<DbConnection> {
     list_connections().into_iter().find(|c| c.id == id)
 }
@@ -72,9 +149,7 @@ pub fn save_connection(mut conn: DbConnection) -> Result<DbConnection> {
     if conn.id.is_empty() {
         conn.id = Uuid::new_v4().to_string();
     }
-    let mut file = ConnectionsFile {
-        connections: list_connections(),
-    };
+    let mut file: ConnectionsFile = read_for_update("connections.toml")?;
     match file.connections.iter_mut().find(|c| c.id == conn.id) {
         Some(existing) => *existing = conn.clone(),
         None => file.connections.push(conn.clone()),
@@ -84,9 +159,7 @@ pub fn save_connection(mut conn: DbConnection) -> Result<DbConnection> {
 }
 
 pub fn delete_connection(id: &str) -> Result<()> {
-    let mut file = ConnectionsFile {
-        connections: list_connections(),
-    };
+    let mut file: ConnectionsFile = read_for_update("connections.toml")?;
     file.connections.retain(|c| c.id != id);
     write_toml("connections.toml", &file)
 }
@@ -118,18 +191,14 @@ pub fn list_history() -> Vec<HistoryEntry> {
 
 pub fn add_history(mut entry: HistoryEntry) -> Result<()> {
     entry.id = Uuid::new_v4().to_string();
-    let mut file = HistoryFile {
-        entries: list_history(),
-    };
+    let mut file: HistoryFile = read_or_reset("history.toml")?;
     file.entries.insert(0, entry);
     file.entries.truncate(MAX_HISTORY);
     write_toml("history.toml", &file)
 }
 
 pub fn delete_history_entry(id: &str) -> Result<()> {
-    let mut file = HistoryFile {
-        entries: list_history(),
-    };
+    let mut file: HistoryFile = read_or_reset("history.toml")?;
     file.entries.retain(|e| e.id != id);
     write_toml("history.toml", &file)
 }
@@ -165,26 +234,20 @@ pub fn list_snippets() -> Vec<Snippet> {
 pub fn save_snippet(mut snippet: Snippet) -> Result<Snippet> {
     snippet.id = Uuid::new_v4().to_string();
     snippet.created_at = chrono_now_millis();
-    let mut file = SnippetsFile {
-        snippets: list_snippets(),
-    };
+    let mut file: SnippetsFile = read_for_update("snippets.toml")?;
     file.snippets.insert(0, snippet.clone());
     write_toml("snippets.toml", &file)?;
     Ok(snippet)
 }
 
 pub fn delete_snippet(id: &str) -> Result<()> {
-    let mut file = SnippetsFile {
-        snippets: list_snippets(),
-    };
+    let mut file: SnippetsFile = read_for_update("snippets.toml")?;
     file.snippets.retain(|s| s.id != id);
     write_toml("snippets.toml", &file)
 }
 
 pub fn rename_snippet(id: &str, name: &str) -> Result<()> {
-    let mut file = SnippetsFile {
-        snippets: list_snippets(),
-    };
+    let mut file: SnippetsFile = read_for_update("snippets.toml")?;
     if let Some(s) = file.snippets.iter_mut().find(|s| s.id == id) {
         s.name = name.to_string();
     }
@@ -257,7 +320,7 @@ pub fn get_settings() -> AppSettings {
 }
 
 pub fn patch_settings(f: impl FnOnce(&mut AppSettings)) -> Result<AppSettings> {
-    let mut settings = get_settings();
+    let mut settings: AppSettings = read_or_reset("settings.toml")?;
     f(&mut settings);
     write_toml("settings.toml", &settings)?;
     Ok(settings)
@@ -279,6 +342,7 @@ pub fn get_github_settings() -> GithubSettings {
 }
 
 pub fn save_github_settings(settings: &GithubSettings) -> Result<()> {
+    read_or_reset::<GithubSettings>("github-settings.toml")?;
     write_toml("github-settings.toml", settings)
 }
 
@@ -408,6 +472,7 @@ pub fn get_ai_settings() -> AiSettings {
 }
 
 pub fn save_ai_settings(settings: &AiSettings) -> Result<()> {
+    read_or_reset::<AiSettings>("ai-settings.toml")?;
     write_toml("ai-settings.toml", settings)
 }
 
@@ -444,14 +509,14 @@ pub fn get_ai_history(conn_id: &str) -> Vec<AiMessage> {
 }
 
 pub fn save_ai_history(conn_id: &str, messages: &[AiMessage]) -> Result<()> {
-    let mut file = read_toml::<AiHistoryFile>("ai-history.toml");
+    let mut file: AiHistoryFile = read_or_reset("ai-history.toml")?;
     file.conversations
         .insert(conn_id.to_string(), messages.to_vec());
     write_toml("ai-history.toml", &file)
 }
 
 pub fn clear_ai_history(conn_id: &str) -> Result<()> {
-    let mut file = read_toml::<AiHistoryFile>("ai-history.toml");
+    let mut file: AiHistoryFile = read_or_reset("ai-history.toml")?;
     file.conversations.remove(conn_id);
     write_toml("ai-history.toml", &file)
 }
@@ -476,7 +541,7 @@ fn today_index() -> u64 {
 /// Increments and persists the daily message counter, failing once `limit` is reached. Called
 /// once per user message sent to the AI Assistant (not once per tool-calling round-trip).
 pub fn consume_ai_usage(limit: u32) -> Result<u32> {
-    let mut usage: AiUsage = read_toml("ai-usage.toml");
+    let mut usage: AiUsage = read_or_reset("ai-usage.toml")?;
     if usage.day != today_index() {
         usage = AiUsage {
             day: today_index(),
@@ -491,4 +556,76 @@ pub fn consume_ai_usage(limit: u32) -> Result<u32> {
     usage.count += 1;
     write_toml("ai-usage.toml", &usage)?;
     Ok(usage.count)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const FILE: &str = "connections.toml";
+
+    fn names(dir: &Path) -> Vec<String> {
+        let mut names: Vec<String> = fs::read_dir(dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .collect();
+        names.sort();
+        names
+    }
+
+    #[test]
+    fn a_missing_file_is_empty_but_a_damaged_one_is_refused_and_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(FILE);
+        let empty: ConnectionsFile = read_for_update_at(&path, FILE).unwrap();
+        assert!(empty.connections.is_empty());
+
+        for damaged in [&b"[[connections]]\nid = \"a"[..], &b"\xff\xfe"[..]] {
+            fs::write(&path, damaged).unwrap();
+            for _ in 0..2 {
+                assert!(matches!(
+                    read_for_update_at::<ConnectionsFile>(&path, FILE),
+                    Err(CoreError::DamagedFile(FILE))
+                ));
+            }
+            assert_eq!(fs::read(&path).unwrap(), damaged);
+        }
+        assert_eq!(
+            names(dir.path()),
+            [
+                "connections.toml",
+                "connections.toml.damaged",
+                "connections.toml.damaged-2"
+            ]
+        );
+    }
+
+    #[test]
+    fn writes_replace_the_file_and_leave_no_temporary_behind() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(FILE);
+        write_atomic(&path, b"old").unwrap();
+        write_atomic(&path, b"new").unwrap();
+        assert_eq!(fs::read(&path).unwrap(), b"new");
+        assert_eq!(names(dir.path()), [FILE]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn writes_follow_symbolic_links_and_keep_permissions() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let real = dir.path().join("real.toml");
+        let link = dir.path().join(FILE);
+        fs::write(&real, "old").unwrap();
+        fs::set_permissions(&real, fs::Permissions::from_mode(0o600)).unwrap();
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        write_atomic(&link, b"new").unwrap();
+        assert!(fs::symlink_metadata(&link).unwrap().is_symlink());
+        assert_eq!(fs::read(&real).unwrap(), b"new");
+        assert_eq!(
+            fs::metadata(&real).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+    }
 }

@@ -70,7 +70,7 @@ test('shell contains every registered application view', () => {
 });
 
 test('frontend invokes only the typed local application bridge', () => {
-  for (const command of ['health', 'preferences', 'save_preferences', 'check_for_updates', 'list_connections', 'list_schema_objects', 'next_sequence_value', 'set_sequence_value', 'create_schema', 'create_table', 'preview_alter_table', 'alter_table', 'create_sequence', 'save_view_definition', 'save_sequence_definition', 'index_definition', 'save_index_definition', 'create_trigger', 'function_definitions', 'validate_function_definition', 'save_function_definition', 'save_trigger_definition', 'completion_data', 'global_search', 'execute_query', 'execute_explain', 'rename_snippet', 'dashboard', 'browse_table_data', 'update_table_cell', 'insert_table_row', 'delete_table_row', 'cancel_activity', 'list_cron_jobs', 'create_cron_job', 'update_cron_job', 'cron_job_runs', 'set_cron_job_active', 'delete_cron_job', 'list_extensions', 'install_extension', 'drop_extension', 'query_stats', 'reset_query_stats', 'run_table_maintenance', 'list_roles', 'create_role', 'update_role', 'delete_role', 'choose_backup_output', 'choose_restore_input', 'run_backup', 'assistant_settings', 'save_assistant_settings', 'assistant_models', 'save_assistant_key', 'clear_assistant_key', 'assistant_send', 'parse_connection_url', 'preview_connection_imports', 'choose_connection_import_file', 'import_connections', 'discard_connection_import', 'replication_status', 'operation_finished', 'choose_table_import_file', 'preview_table_import', 'run_table_import', 'schema_diff']) {
+  for (const command of ['health', 'dashboard_activity', 'preferences', 'save_preferences', 'check_for_updates', 'list_connections', 'list_schema_objects', 'next_sequence_value', 'set_sequence_value', 'create_schema', 'create_table', 'preview_alter_table', 'alter_table', 'create_sequence', 'save_view_definition', 'save_sequence_definition', 'index_definition', 'save_index_definition', 'create_trigger', 'function_definitions', 'validate_function_definition', 'save_function_definition', 'save_trigger_definition', 'completion_data', 'global_search', 'execute_query', 'execute_explain', 'rename_snippet', 'dashboard', 'browse_table_data', 'update_table_cell', 'insert_table_row', 'delete_table_row', 'cancel_activity', 'list_cron_jobs', 'create_cron_job', 'update_cron_job', 'cron_job_runs', 'set_cron_job_active', 'delete_cron_job', 'list_extensions', 'install_extension', 'drop_extension', 'query_stats', 'reset_query_stats', 'run_table_maintenance', 'list_roles', 'create_role', 'update_role', 'delete_role', 'choose_backup_output', 'choose_restore_input', 'run_backup', 'assistant_settings', 'save_assistant_settings', 'assistant_models', 'save_assistant_key', 'clear_assistant_key', 'assistant_send', 'parse_connection_url', 'preview_connection_imports', 'choose_connection_import_file', 'import_connections', 'discard_connection_import', 'replication_status', 'operation_finished', 'choose_table_import_file', 'preview_table_import', 'run_table_import', 'schema_diff']) {
     assert.match(app, new RegExp(`['"]${command}['"]`));
   }
   assert.doesNotMatch(app, /localStorage|sessionStorage|fetch\(|XMLHttpRequest|dangerouslySetInnerHTML/);
@@ -118,7 +118,6 @@ test('Explorer exposes local object creators and validated definition editors', 
   assert.match(app, /function editSequenceDefinition/);
   assert.match(app, /function editIndexDefinition/);
   assert.match(app, /function explorerFolder/);
-  assert.match(app, /explorerFolder\(children, t\('nav\.programming'\)\)/);
   assert.match(app, /CREATE OR REPLACE TRIGGER/);
   assert.match(app, /result\.destructive/);
   assert.match(app, /t\('tableEditor\.referencesMustUseSchemaTable'/);
@@ -126,12 +125,10 @@ test('Explorer exposes local object creators and validated definition editors', 
   assert.match(style, /\.object-dialog \{/);
   assert.match(style, /\.column-editor-row \{/);
   assert.match(style, /\.definition-editor:focus/);
-  assert.match(app, /className = 'tree-table-row'/);
+  assert.match(style, /\.tree-object-row \{ display: grid; grid-template-columns: minmax\(0, 1fr\) auto;/);
   assert.match(app, /preserveExplorer: true/);
-  assert.match(app, /closest\('\.tree-object-row, \.tree-table-row'\)/);
   assert.match(app, /options\.onApplied\?\.\(input\.new_table_name\)/);
   assert.match(app, /filterExplorerTree\(\);/);
-  assert.match(style, /\.tree-table-row \{ display: grid; grid-template-columns: minmax\(0, 1fr\) auto;/);
   assert.match(style, /\.tree-folder-toggle:focus-visible/);
   assert.match(style, /\.object-definition-row \{/);
   assert.match(app, /t\('table\.managedByConstraint'/);
@@ -174,12 +171,12 @@ test('GitHub source control is configured in Preferences and available in the Pr
 });
 
 test('table detail browses safely and edits rows only through complete primary keys', () => {
-  assert.match(index, /id="back-to-explorer"/);
-  assert.match(app, /function rememberExplorerState/);
-  assert.match(app, /function returnToExplorer/);
-  assert.match(app, /byId\('explorer-filter'\)\.value = state\.explorerFilter/);
-  assert.match(app, /workspace\.scrollTop = explorerReturnState\.scrollTop/);
-  assert.match(app, /byId\('back-to-explorer'\)\.addEventListener\('click', returnToExplorer\)/);
+  // The detail sits beside the tree, so there is no separate view to come back from.
+  assert.match(index, /<aside class="object-pane"[\s\S]*id="explorer-tree" class="tree-pane"[\s\S]*<main/, 'the object tree stays beside every screen');
+  assert.match(index, /id="view-explorer"[^>]*>\s*<div id="explorer-detail"/);
+  assert.doesNotMatch(index, /view-table-detail/);
+  assert.match(app, /request !== explorerDetailRequest/);
+  assert.match(app, /pane\.scrollTop = scrollTop/);
   assert.match(app, /function tableDataPanel/);
   assert.match(app, /limit: pageSize/);
   assert.match(app, /primary_key_columns/);
@@ -200,13 +197,9 @@ test('the topbar stays fixed and only the workspace content scrolls, not the who
   assert.match(index, /<div class="workspace-content">/);
   assert.match(style, /body \{[^}]*height:\s*100vh;[^}]*overflow:\s*hidden/);
   assert.match(style, /\.app-shell \{[^}]*height:\s*100vh;[^}]*overflow:\s*hidden/);
-  assert.match(style, /\.workspace \{[^}]*height:\s*100vh;[^}]*display:\s*flex;\s*flex-direction:\s*column;\s*overflow:\s*hidden/);
+  assert.match(style, /\.workspace \{[^}]*display:\s*flex;[^}]*flex-direction:\s*column;[^}]*overflow:\s*hidden/);
   assert.match(style, /\.topbar \{[^}]*flex:\s*0 0 auto/);
   assert.match(style, /\.workspace-content \{[^}]*flex:\s*1 1 auto;[^}]*overflow-y:\s*auto/);
-  assert.match(style, /\.workspace-content \{[^}]*padding:\s*0 12px 72px 0/, 'a right-hand gutter keeps panel content from touching the scrollbar');
-  const mobileBlock = style.match(/@media \(max-width: 860px\) \{[\s\S]*?\n\}/)[0];
-  assert.match(mobileBlock, /body \{ height: auto; overflow: visible; \}/, 'below 860px the layout falls back to a single stacked page scroll');
-  assert.match(mobileBlock, /\.workspace-content \{ padding-bottom: 0; overflow: visible; \}/);
 });
 
 test('query tabs can be renamed and closed, and always leave at least one tab open', () => {
@@ -220,11 +213,11 @@ test('query tabs can be renamed and closed, and always leave at least one tab op
 });
 
 test('connecting refreshes every connection dropdown, not just the connection list and Explorer', () => {
-  const connectBody = app.match(/async function connect\(id\) \{[\s\S]*?\n\}/)[0];
+  const connectBody = app.match(/async function connect\(id, stay = false\) \{[\s\S]*?\n\}/)[0];
   assert.match(connectBody, /renderQueryConnections\(\);/, 'Query connection select must refresh after connecting or the new session never appears there');
   assert.match(connectBody, /renderAdvancedConnections\(\);/, 'Dashboard/Admin/Backup/Assistant selects must refresh after connecting');
   assert.match(connectBody, /byId\('dashboard-connection'\)\.value = id;/, 'A successful connection should select its dashboard');
-  assert.match(connectBody, /switchView\('dashboard'\);/, 'A successful connection should open its dashboard');
+  assert.match(connectBody, /if \(!stay\) switchView\('dashboard'\);/, 'A successful connection should open its dashboard, except from the Explorer tree');
 });
 
 test('connection environment and read-only mode guard every database write', async () => {
@@ -282,7 +275,7 @@ test('SQL editor overlays local syntax highlighting without introducing untruste
   }
   assert.match(app, /function syncEditorHighlight/);
   assert.match(app, /function setEditorValue/);
-  assert.match(app, /highlightSqlIncremental\(editor\.value, sqlHighlightCache\)/);
+  assert.match(app, /highlightSqlIncremental\(editor\.value, sqlHighlightCache, markedStatement\)/);
   assert.match(app, /overlay\.innerHTML = highlighted\.html/);
   assert.match(app, /syncEditorHighlight\(\); void updateAutocomplete\(\)/);
   assert.match(app, /byId\('sql-editor'\)\.addEventListener\('scroll'/);
@@ -295,7 +288,7 @@ test('SQL editor overlays local syntax highlighting without introducing untruste
       if (property === 'color' || property === 'background') assert.equal(value, 'transparent', `${rule[1].trim()} covers the highlight overlay`);
     }
   }
-  assert.match(style, /html\[data-theme="light"\] \.sql-editor-highlight \.sql-tok-keyword/);
+  assert.match(style, /html\[data-theme="light"\] \{[^}]*--sql-keyword:/);
 });
 
 test('the result grid renders only the rows in view instead of the whole dataset at once', () => {
@@ -330,13 +323,8 @@ test('SQL editor offers schema-aware autocomplete with keyboard and pointer sele
 });
 
 test('dark visual system is local and has explicit loading/error/empty surfaces', () => {
-  assert.match(style, /background:\s*radial-gradient/);
   for (const token of ['--color-canvas', '--color-surface', '--color-action', '--focus-ring']) assert.match(style, new RegExp(token));
   assert.match(style, /:focus-visible/);
-  assert.match(style, /@media \(max-width: 860px\)/);
-  assert.match(style, /@media \(max-width: 720px\)/);
-  assert.match(style, /\.connection-card \{ grid-template-columns: 1fr; \}/);
-  assert.match(style, /\.query-toolbar label \{ min-width: 0; \}/);
   assert.match(style, /\.button:disabled/);
   assert.match(style, /html\[data-theme="light"\]/);
   assert.match(app, /function applyAppearance/);
@@ -349,7 +337,7 @@ test('dark visual system is local and has explicit loading/error/empty surfaces'
   assert.match(en['dashboard.loadingDashboard'], /Loading dashboard/);
   assert.match(app, /openCommandPalette/);
   assert.match(app, /function bindSidebarToggle/);
-  assert.match(app, /sidebar\.classList\.toggle\('collapsed'\)/);
+  assert.match(app, /byId\('object-pane'\)\.classList\.toggle\('collapsed', !visible\)/);
   assert.match(app, /favorite: byId\('favorite'\)\.checked/);
   assert.match(app, /sort\(\(left, right\) => Number\(right\.favorite\) - Number\(left\.favorite\)\)/);
   assert.match(app, /function filterExplorerTree/);
@@ -363,8 +351,6 @@ test('dark visual system is local and has explicit loading/error/empty surfaces'
   assert.match(app, /request !== state\.explorerConnectionRequest/);
   assert.match(app, /invoke\('list_tables', \{ id, schema: schemaName \}\)/);
   assert.match(app, /invoke\('list_schema_objects', \{ id, schema: schemaName \}\)/);
-  assert.match(app, /explorerFolder\(children, t\('nav\.programming'\)\)/);
-  assert.match(app, /explorerSection\(children, t\('explorer\.sequences'\)\)/);
   assert.match(app, /groupSchemaObjects\(objects\)/);
   assert.match(app, /function openSchemaObject/);
   assert.match(app, /function advanceSequence/);
@@ -373,12 +359,11 @@ test('dark visual system is local and has explicit loading/error/empty surfaces'
   assert.match(en['sequence.resetConfirm'], /Existing table values are not checked/);
   assert.match(app, /function renderExplorerExtensions/);
   assert.match(app, /openSqlInNewTab\(sql, id, object\.name\)/);
-  assert.match(app, /item\.addEventListener\('click', \(\) => openSchemaObject\(id, schemaName, object\)\)/);
   assert.match(app, /invoke\('list_extensions', \{ id \}\)/);
   assert.doesNotMatch(app, /:scope/);
   assert.match(app, /state\.explorerFilter/);
   assert.match(app, /formatEstimatedRows/);
-  assert.match(app, /table\.estimated_rows/);
+  assert.match(app, /object\.estimated_rows/);
   assert.match(app, /t\('palette\.searchingDatabase'/);
   assert.match(en['palette.searchingDatabase'], /Searching database/);
   assert.match(app, /newQueryTab/);
@@ -389,7 +374,7 @@ test('dark visual system is local and has explicit loading/error/empty surfaces'
   assert.match(app, /className = 'button small row-detail-action'/);
   assert.match(app, /showAlert\(resultRowToText\(row, result\.columns\)/);
   assert.match(app, /navigator\.clipboard\.writeText\(resultToTsv\(state\.result\)\)/);
-  assert.match(app, /codePanel\('DDL', payload\.ddl\)/);
+  assert.match(app, /sqlPanel\(id, table, payload\.ddl\)/);
   assert.match(app, /payload\.column_stats/);
   assert.match(app, /function tableMaintenancePanel/);
   assert.match(app, /t\('table\.vacuumFullConfirm'/);
@@ -414,14 +399,6 @@ test('dark visual system is local and has explicit loading/error/empty surfaces'
   assert.match(app, /erd-relations-panel/);
   assert.match(style, /\.erd-canvas/);
   assert.match(style, /\.tree-item\[hidden\], \.tree-group\[hidden\] \{ display: none; \}/);
-  assert.match(style, /\.sidebar\.collapsed/);
-  assert.match(style, /\.sidebar-toggle \{ position: fixed; top: 28px; left: 233px; z-index: 20;/);
-  assert.match(style, /\.sidebar\.collapsed \.sidebar-toggle \{ left: 61px; \}/);
-  assert.match(style, /\.sidebar \{ position: relative;/);
-  assert.match(style, /\.sidebar\.collapsed \.nav-item::after/);
-  assert.match(style, /\.workspace \{ width: auto; max-width: none; flex: 1 1 auto;/);
-  assert.match(style, /\.button\.connect-action/);
-  assert.match(style, /\.button\.disconnect-action/);
   for (const command of ['startDragging', 'minimize', 'toggleMaximize']) assert.match(app, new RegExp(command));
   assert.match(app, /currentQueryOperationId/);
   assert.match(app, /operationId: state\.currentQueryOperationId/);
@@ -523,4 +500,37 @@ test('schema diff only opens its script in the SQL editor', () => {
   assert.doesNotMatch(app, /invoke\('execute_(?:query|script)', \{[^}]*schemaDiff/);
   assert.match(app, /import \{ alignLines, diffSummary \} from '\.\/schema-diff-view\.js'/);
   for (const control of ['diff-source-connection', 'diff-source-schema', 'diff-target-connection', 'diff-target-schema', 'run-schema-diff', 'open-schema-diff']) assert.match(index, new RegExp(`id="${control}"`));
+});
+
+test('every dialog closes its tags, so none ends up inside another hidden one', () => {
+  const open = [];
+  const parents = new Map();
+  for (const [, closing, tag, attributes] of index.matchAll(/<(\/?)(section|div|main|body)\b([^>]*)>/g)) {
+    if (closing) {
+      assert.equal(open.pop()?.tag, tag, `unbalanced </${tag}>`);
+      continue;
+    }
+    if (attributes.includes('role="dialog"')) parents.set(attributes.match(/id="([^"]+)"/)[1], open.at(-1)?.tag);
+    open.push({ tag });
+  }
+  assert.deepEqual(open, []);
+  assert.ok(parents.size >= 6);
+  for (const [id, parent] of parents) assert.equal(parent, 'body', `${id} must be a direct child of <body>`);
+});
+
+test('Ctrl+Shift+S only chooses where to save the SQL file', () => {
+  assert.doesNotMatch(app, /void saveCurrentSnippet\(\)/, 'the snippet is saved by its button, never by a shortcut');
+  assert.match(app, /void saveSqlFile\(event\.shiftKey\)/);
+});
+
+test('each color is a theme token and the top bar names the connection on screen', () => {
+  const rules = style.slice(style.indexOf('body { margin: 0;'));
+  const literals = [...rules.matchAll(/(?:^|[;{\s])(?:color|background|border(?:-[a-z]+)*):[^;}]*#[0-9a-f]{3,8}[^;}]*/g)].map((match) => match[0].trim());
+  const allowed = /#fff(?:fff|2ed)?\b|#b3142f|#9b5047|#a95249|#c15b50|linear-gradient|#(?:507bd8|3f9f72|8a62d1|c48932)/;
+  assert.deepEqual(literals.filter((literal) => !allowed.test(literal)), []);
+  for (const accent of ['blue', 'green', 'purple', 'amber']) assert.match(style, new RegExp(`html\\[data-theme="light"\\]\\[data-accent="${accent}"\\]`));
+  assert.match(app, /const select = SCREEN_CONNECTIONS\[state\.view\];\n  if \(select\) return byId\(select\)\.value;/);
+  assert.match(app, /view === 'query' && \(byId\(selectId\)\.disabled \|\| \(byId\(selectId\)\.value && byId\('sql-editor'\)\.value\.trim\(\)\)\)\) return;/, 'a tab with SQL typed never changes its connection by itself');
+  assert.match(index, /id="query-connection-button"/, 'the SQL toolbar shows where the query runs');
+  assert.match(style, /body\[data-environment="production"\]::before/);
 });

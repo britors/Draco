@@ -77,7 +77,7 @@ The screenshots use a fictional database and are produced by
 
 System dependencies for the official app (Fedora/openSUSE names): WebKitGTK
 4.1, GTK3, OpenSSL, librsvg and `xdg-desktop-portal` (native file pickers),
-plus a recent stable Rust toolchain (`cargo`, `rustc` ≥ 1.85).
+plus a recent stable Rust toolchain (`cargo`, `rustc` ≥ 1.89).
 
 ```sh
 cargo build --locked --release -p draco-tauri
@@ -112,9 +112,9 @@ available for openSUSE. The OBS package is not called plain "draco" because that
 name is already used by openSUSE's "graphics" project; the application is still
 called Draco.
 
-> **Tauri release:** version `2.3.0` ships native packages on GitHub for Windows,
-> Ubuntu, Fedora and openSUSE and keeps the official RPM on OBS. It adds an
-> experimental OpenAI-compatible AI provider with a configurable URL (Ollama,
+> **Tauri release:** version `2.3.1` ships native packages on GitHub for Windows,
+> Ubuntu, Fedora and openSUSE and keeps the official RPM on OBS. It fixes
+> dialogs that did not open since `2.2.0`. `2.3.0` added an experimental OpenAI-compatible AI provider with a configurable URL (Ollama,
 > LM Studio, vLLM) and an optional key. `2.2.1` refreshed the AppStream listing, and
 > `2.2.0` added connections from `postgres://` URLs and
 > `.pgpass`/`pg_service.conf` import, per-connection environments and read-only

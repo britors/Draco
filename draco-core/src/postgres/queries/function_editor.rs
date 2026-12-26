@@ -2,7 +2,8 @@ use serde::Serialize;
 
 use super::helpers::*;
 use crate::error::Result;
-use crate::postgres::pool::{PostgresDriver, TextQueryResult};
+use crate::postgres::notices::ServerNotice;
+use crate::postgres::pool::{type_label, PostgresDriver, ScriptResult, TextQueryResult};
 use tokio::sync::watch;
 
 #[derive(Debug, Clone, Serialize)]
@@ -54,6 +55,13 @@ pub async fn validate_function(driver: &PostgresDriver, ddl: &str) -> Result<Opt
 pub struct FunctionTestResult {
     pub columns: Vec<String>,
     pub rows: Vec<serde_json::Map<String, serde_json::Value>>,
+    /// Rows the statement returned; more than `rows.len()` when the result was cut.
+    pub total_rows: u64,
+    /// The SQL left a transaction open, so its changes were rolled back.
+    pub rolled_back: bool,
+    /// Type of each column, empty when the protocol does not tell (scripts and routines).
+    pub column_types: Vec<String>,
+    pub notices: Vec<ServerNotice>,
 }
 
 pub async fn call_function(driver: &PostgresDriver, sql: &str) -> Result<FunctionTestResult> {
@@ -181,6 +189,17 @@ pub async fn execute_query(driver: &PostgresDriver, sql: &str) -> Result<QueryRe
     Ok(text_query_result(driver.query_text(sql).await?))
 }
 
+/// Runs one query that cannot write and returns at most `limit` rows.
+pub async fn execute_read_only_query(
+    driver: &PostgresDriver,
+    sql: &str,
+    limit: usize,
+) -> Result<QueryResult> {
+    Ok(text_query_result(
+        driver.query_text_read_only(sql, limit).await?,
+    ))
+}
+
 pub async fn execute_query_cancelable(
     driver: &PostgresDriver,
     sql: &str,
@@ -203,6 +222,14 @@ fn text_query_result(result: TextQueryResult) -> QueryResult {
             .iter()
             .map(|row| text_row_to_json_map(&result.columns, row))
             .collect(),
+        total_rows: result.total_rows,
+        rolled_back: result.rolled_back,
+        column_types: result
+            .columns
+            .iter()
+            .map(|(_, kind)| type_label(kind))
+            .collect(),
+        notices: result.notices,
     }
 }
 
@@ -217,63 +244,7 @@ fn text_query_result(result: TextQueryResult) -> QueryResult {
 /// synthetic one-row `rows_affected` result so a plain `UPDATE`/`INSERT`/DDL command still
 /// surfaces something instead of leaving the grid looking like nothing happened.
 pub async fn execute_script(driver: &PostgresDriver, sql: &str) -> Result<QueryResult> {
-    let messages = driver.simple_query(sql).await?;
-
-    let mut current_columns: Option<Vec<String>> = None;
-    let mut current_rows: Vec<serde_json::Map<String, serde_json::Value>> = Vec::new();
-    let mut final_columns: Vec<String> = Vec::new();
-    let mut final_rows: Vec<serde_json::Map<String, serde_json::Value>> = Vec::new();
-    let mut final_affected: Option<u64> = None;
-
-    for message in messages {
-        match message {
-            tokio_postgres::SimpleQueryMessage::RowDescription(columns) => {
-                current_columns = Some(columns.iter().map(|c| c.name().to_string()).collect());
-                current_rows.clear();
-            }
-            tokio_postgres::SimpleQueryMessage::Row(row) => {
-                let mut map = serde_json::Map::new();
-                for (i, col) in row.columns().iter().enumerate() {
-                    let value = row
-                        .get(i)
-                        .map(|v| serde_json::Value::String(v.to_string()))
-                        .unwrap_or(serde_json::Value::Null);
-                    map.insert(col.name().to_string(), value);
-                }
-                current_rows.push(map);
-            }
-            tokio_postgres::SimpleQueryMessage::CommandComplete(affected) => {
-                // A statement just finished — commit it as the result-so-far, overwriting
-                // whatever the previous statement left, so after the loop this holds only the
-                // last statement's outcome.
-                if let Some(columns) = current_columns.take() {
-                    final_columns = columns;
-                    final_rows = std::mem::take(&mut current_rows);
-                    final_affected = None;
-                } else {
-                    final_columns = Vec::new();
-                    final_rows = Vec::new();
-                    final_affected = Some(affected);
-                }
-            }
-            _ => {}
-        }
-    }
-
-    if final_columns.is_empty() {
-        final_columns = vec!["rows_affected".to_string()];
-        let mut map = serde_json::Map::new();
-        map.insert(
-            "rows_affected".to_string(),
-            serde_json::Value::from(final_affected.unwrap_or(0)),
-        );
-        final_rows = vec![map];
-    }
-
-    Ok(QueryResult {
-        columns: final_columns,
-        rows: final_rows,
-    })
+    Ok(script_query_result(driver.simple_query(sql).await?))
 }
 
 pub async fn execute_script_cancelable(
@@ -281,58 +252,46 @@ pub async fn execute_script_cancelable(
     sql: &str,
     cancel_rx: watch::Receiver<bool>,
 ) -> Result<QueryResult> {
-    let messages = driver.simple_query_cancelable(sql, cancel_rx).await?;
+    Ok(script_query_result(
+        driver.simple_query_cancelable(sql, cancel_rx).await?,
+    ))
+}
 
-    let mut current_columns: Option<Vec<String>> = None;
-    let mut current_rows: Vec<serde_json::Map<String, serde_json::Value>> = Vec::new();
-    let mut final_columns: Vec<String> = Vec::new();
-    let mut final_rows: Vec<serde_json::Map<String, serde_json::Value>> = Vec::new();
-    let mut final_affected: Option<u64> = None;
-
-    for message in messages {
-        match message {
-            tokio_postgres::SimpleQueryMessage::RowDescription(columns) => {
-                current_columns = Some(columns.iter().map(|c| c.name().to_string()).collect());
-                current_rows.clear();
-            }
-            tokio_postgres::SimpleQueryMessage::Row(row) => {
-                let mut map = serde_json::Map::new();
-                for (i, col) in row.columns().iter().enumerate() {
-                    let value = row
-                        .get(i)
-                        .map(|v| serde_json::Value::String(v.to_string()))
-                        .unwrap_or(serde_json::Value::Null);
-                    map.insert(col.name().to_string(), value);
-                }
-                current_rows.push(map);
-            }
-            tokio_postgres::SimpleQueryMessage::CommandComplete(affected) => {
-                if let Some(columns) = current_columns.take() {
-                    final_columns = columns;
-                    final_rows = std::mem::take(&mut current_rows);
-                    final_affected = None;
-                } else {
-                    final_columns = Vec::new();
-                    final_rows = Vec::new();
-                    final_affected = Some(affected);
-                }
-            }
-            _ => {}
-        }
-    }
-
-    if final_columns.is_empty() {
-        final_columns = vec!["rows_affected".to_string()];
+fn script_query_result(script: ScriptResult) -> QueryResult {
+    // A statement without rows, or whose rows have no columns, reports the affected count.
+    let columns = script.columns.unwrap_or_default();
+    if columns.is_empty() {
         let mut map = serde_json::Map::new();
         map.insert(
             "rows_affected".to_string(),
-            serde_json::Value::from(final_affected.unwrap_or(0)),
+            serde_json::Value::from(script.affected),
         );
-        final_rows = vec![map];
+        return QueryResult {
+            columns: vec!["rows_affected".to_string()],
+            rows: vec![map],
+            total_rows: 1,
+            rolled_back: script.rolled_back,
+            column_types: Vec::new(),
+            notices: script.notices,
+        };
     }
-
-    Ok(QueryResult {
-        columns: final_columns,
-        rows: final_rows,
-    })
+    let rows = script
+        .rows
+        .into_iter()
+        .map(|row| {
+            columns
+                .iter()
+                .cloned()
+                .zip(row.into_iter().map(serde_json::Value::from))
+                .collect()
+        })
+        .collect();
+    QueryResult {
+        columns,
+        rows,
+        total_rows: script.total_rows,
+        rolled_back: script.rolled_back,
+        column_types: Vec::new(),
+        notices: script.notices,
+    }
 }

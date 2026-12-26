@@ -2,7 +2,7 @@ use std::collections::HashMap;
 
 use serde::{Deserialize, Serialize};
 
-use crate::connection::DbConnection;
+use crate::connection::{split_session_id, DbConnection};
 use crate::error::{CoreError, Result};
 use crate::postgres::pool::PostgresDriver;
 
@@ -38,14 +38,15 @@ impl ConnectionManager {
     pub fn sync_connections(&mut self, connections: Vec<DbConnection>) {
         let ids: std::collections::HashSet<&str> =
             connections.iter().map(|c| c.id.as_str()).collect();
-        self.map.retain(|id, _| ids.contains(id.as_str()));
+        self.map
+            .retain(|id, _| ids.contains(split_session_id(id).0));
 
         for conn in connections {
             match self.map.get_mut(&conn.id) {
                 Some(managed) => {
-                    // A live session keeps the read-only setting it was opened with, so switching
-                    // the flag closes it and the next connect applies the new one.
-                    if managed.conn.read_only != conn.read_only {
+                    // A live session keeps the settings it was opened with, so changing them
+                    // closes it and the next connect applies the new ones.
+                    if !managed.conn.same_session(&conn) {
                         managed.driver = None;
                         managed.status = ConnectionStatus::Disconnected;
                         managed.error = None;
@@ -65,6 +66,66 @@ impl ConnectionManager {
                 }
             }
         }
+        self.sync_database_sessions();
+    }
+
+    /// Database sessions follow the connection they were opened from: they close when it is not
+    /// connected or no longer describes the same session, and otherwise take its new label.
+    fn sync_database_sessions(&mut self) {
+        let sessions: Vec<String> = self
+            .map
+            .keys()
+            .filter(|id| split_session_id(id).1.is_some())
+            .cloned()
+            .collect();
+        for id in sessions {
+            let (connection_id, database) = split_session_id(&id);
+            let current = self
+                .map
+                .get(connection_id)
+                .filter(|parent| parent.status == ConnectionStatus::Connected)
+                .map(|parent| parent.conn.for_database(database.unwrap_or_default()));
+            match (current, self.map.get_mut(&id)) {
+                (Some(conn), Some(managed)) if managed.conn.same_session(&conn) => {
+                    managed.conn = conn;
+                }
+                _ => {
+                    self.map.remove(&id);
+                }
+            }
+        }
+    }
+
+    /// Registers a live session in another database of a connected connection. Returns whether it
+    /// was kept: the connection may have been closed or changed while the session was opening.
+    pub fn add_database_session(&mut self, conn: DbConnection, driver: PostgresDriver) -> bool {
+        let id = conn.id.clone();
+        self.map.insert(
+            id.clone(),
+            ManagedConnection {
+                conn,
+                status: ConnectionStatus::Connected,
+                driver: Some(driver),
+                error: None,
+            },
+        );
+        self.sync_database_sessions();
+        self.map.contains_key(&id)
+    }
+
+    /// The open database sessions of a saved connection, ordered by database.
+    pub fn database_sessions(&self, connection_id: &str) -> Vec<DbConnection> {
+        let mut sessions: Vec<DbConnection> = self
+            .map
+            .values()
+            .filter(|managed| {
+                let (parent, database) = split_session_id(&managed.conn.id);
+                parent == connection_id && database.is_some()
+            })
+            .map(|managed| managed.conn.clone())
+            .collect();
+        sessions.sort_by(|left, right| left.database.cmp(&right.database));
+        sessions
     }
 
     pub fn get(&self, id: &str) -> Option<&ManagedConnection> {
@@ -134,6 +195,10 @@ impl ConnectionManager {
         }
         managed.status = ConnectionStatus::Disconnected;
         managed.error = None;
+        if split_session_id(id).1.is_some() {
+            self.map.remove(id);
+        }
+        self.sync_database_sessions();
     }
 
     pub fn get_statuses(&self) -> HashMap<String, ConnectionStatus> {
@@ -158,6 +223,74 @@ mod tests {
             user: "u".to_string(),
             ..Default::default()
         }
+    }
+
+    /// Registers a session without a live driver, which is all the bookkeeping needs.
+    fn open_session(mgr: &mut ConnectionManager, connection_id: &str, database: &str) {
+        let parent = mgr.map.get_mut(connection_id).unwrap();
+        parent.status = ConnectionStatus::Connected;
+        let conn = parent.conn.for_database(database);
+        mgr.map.insert(
+            conn.id.clone(),
+            ManagedConnection {
+                conn,
+                status: ConnectionStatus::Connected,
+                driver: None,
+                error: None,
+            },
+        );
+    }
+
+    #[test]
+    fn database_sessions_inherit_the_safeguards_and_follow_their_connection() {
+        let mut mgr = ConnectionManager::new();
+        let mut a = make_conn("a", "A");
+        a.read_only = true;
+        a.environment = Some(crate::connection::ConnectionEnvironment::Production);
+        mgr.sync_connections(vec![a.clone(), make_conn("b", "B")]);
+        open_session(&mut mgr, "a", "sales");
+        open_session(&mut mgr, "a", "odd::name");
+        open_session(&mut mgr, "b", "sales");
+
+        let sessions = mgr.database_sessions("a");
+        let names: Vec<&str> = sessions.iter().map(|c| c.database.as_str()).collect();
+        assert_eq!(names, ["odd::name", "sales"]);
+        assert_eq!(sessions[1].id, "a::sales");
+        assert_eq!(sessions[1].label, "A / sales");
+        assert!(sessions.iter().all(|c| c.read_only));
+        assert!(sessions.iter().all(|c| c.environment == a.environment));
+
+        // A new label or environment reaches the open sessions.
+        a.label = "Renamed".to_string();
+        a.environment = None;
+        mgr.sync_connections(vec![a.clone(), make_conn("b", "B")]);
+        let sessions = mgr.database_sessions("a");
+        assert_eq!(sessions[1].label, "Renamed / sales");
+        assert_eq!(sessions[1].environment, None);
+
+        // Anything the session depends on closes them, and only for that connection.
+        a.host = "elsewhere".to_string();
+        mgr.sync_connections(vec![a, make_conn("b", "B")]);
+        assert!(mgr.database_sessions("a").is_empty());
+        assert_eq!(mgr.database_sessions("b").len(), 1);
+    }
+
+    #[tokio::test]
+    async fn closing_a_connection_closes_its_databases_but_not_the_reverse() {
+        let mut mgr = ConnectionManager::new();
+        mgr.sync_connections(vec![make_conn("a", "A")]);
+        open_session(&mut mgr, "a", "one");
+        open_session(&mut mgr, "a", "two");
+        mgr.disconnect("a::one").await;
+        assert!(mgr.get("a::one").is_none());
+        assert_eq!(mgr.get("a").unwrap().status, ConnectionStatus::Connected);
+        assert_eq!(mgr.database_sessions("a").len(), 1);
+        mgr.disconnect("a").await;
+        assert!(mgr.database_sessions("a").is_empty());
+
+        open_session(&mut mgr, "a", "one");
+        mgr.sync_connections(Vec::new());
+        assert!(mgr.get("a::one").is_none());
     }
 
     #[test]

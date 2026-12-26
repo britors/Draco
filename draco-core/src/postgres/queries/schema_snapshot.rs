@@ -9,8 +9,8 @@ use super::helpers::*;
 use crate::error::Result;
 use crate::postgres::pool::PostgresDriver;
 use crate::schema_diff::{
-    ColumnSnapshot, ConstraintSnapshot, RoutineSnapshot, SchemaSnapshot, SequenceSnapshot,
-    TableSnapshot, ViewSnapshot,
+    quote_ident as quote_if_needed, table_script, ColumnSnapshot, ConstraintSnapshot,
+    RoutineSnapshot, SchemaSnapshot, SequenceSnapshot, TableExtras, TableSnapshot, ViewSnapshot,
 };
 
 /// Relations created by an extension are not part of the user's schema.
@@ -131,43 +131,7 @@ pub async fn get_schema_snapshot(driver: &PostgresDriver, schema: &str) -> Resul
         schema: schema.to_string(),
         ..SchemaSnapshot::default()
     };
-    for row in &tables {
-        let table = snapshot
-            .tables
-            .entry(get_str(row, "table_name"))
-            .or_default();
-        table.partition_key = get_opt_str(row, "partition_key");
-        let Some(name) = get_opt_str(row, "column_name") else {
-            continue;
-        };
-        let generated = get_str(row, "generated");
-        let default = get_opt_str(row, "default_expr");
-        table.columns.push(ColumnSnapshot {
-            name,
-            data_type: get_str(row, "data_type"),
-            not_null: get_bool(row, "not_null"),
-            identity: get_str(row, "identity").chars().next(),
-            generated: if generated.is_empty() {
-                None
-            } else {
-                default.clone()
-            },
-            default: if generated.is_empty() { default } else { None },
-        });
-    }
-    for row in &constraints {
-        if let Some(table) = snapshot.tables.get_mut(&get_str(row, "table_name")) {
-            table.constraints.insert(
-                get_str(row, "name"),
-                ConstraintSnapshot {
-                    kind: get_str(row, "kind").chars().next().unwrap_or('c'),
-                    definition: get_str(row, "definition"),
-                },
-            );
-        }
-    }
-    insert_named(&mut snapshot.tables, &indexes, |table| &mut table.indexes);
-    insert_named(&mut snapshot.tables, &triggers, |table| &mut table.triggers);
+    snapshot.tables = read_tables(&tables, &constraints, &indexes, &triggers);
     for row in &views {
         snapshot.views.insert(
             get_str(row, "name"),
@@ -217,4 +181,118 @@ fn insert_named(
             field(table).insert(get_str(row, "name"), get_str(row, "definition"));
         }
     }
+}
+
+fn read_tables(
+    table_rows: &[tokio_postgres::Row],
+    constraints: &[tokio_postgres::Row],
+    indexes: &[tokio_postgres::Row],
+    triggers: &[tokio_postgres::Row],
+) -> BTreeMap<String, TableSnapshot> {
+    let mut tables: BTreeMap<String, TableSnapshot> = BTreeMap::new();
+    for row in table_rows {
+        let table = tables.entry(get_str(row, "table_name")).or_default();
+        table.partition_key = get_opt_str(row, "partition_key");
+        let Some(name) = get_opt_str(row, "column_name") else {
+            continue;
+        };
+        let generated = get_str(row, "generated");
+        let default = get_opt_str(row, "default_expr");
+        table.columns.push(ColumnSnapshot {
+            name,
+            data_type: get_str(row, "data_type"),
+            not_null: get_bool(row, "not_null"),
+            identity: get_str(row, "identity").chars().next(),
+            generated: if generated.is_empty() {
+                None
+            } else {
+                default.clone()
+            },
+            default: if generated.is_empty() { default } else { None },
+        });
+    }
+    for row in constraints {
+        if let Some(table) = tables.get_mut(&get_str(row, "table_name")) {
+            table.constraints.insert(
+                get_str(row, "name"),
+                ConstraintSnapshot {
+                    kind: get_str(row, "kind").chars().next().unwrap_or('c'),
+                    definition: get_str(row, "definition"),
+                },
+            );
+        }
+    }
+    insert_named(&mut tables, indexes, |table| &mut table.indexes);
+    insert_named(&mut tables, triggers, |table| &mut table.triggers);
+    tables
+}
+
+const NOT_A_PARTITION: &str =
+    "  AND COALESCE((pg_catalog.to_jsonb(c) ->> 'relispartition')::boolean, false) = false\n";
+
+const EXTRAS_SQL: &str = "
+SELECT c.relpersistence = 'u' AS unlogged,
+       CASE WHEN c.relispartition THEN pg_catalog.pg_get_expr(c.relpartbound, c.oid) END AS bound,
+       ARRAY(SELECT h.inhparent::pg_catalog.regclass::text FROM pg_catalog.pg_inherits h
+             WHERE h.inhrelid = c.oid ORDER BY h.inhseqno) AS parents,
+       pg_catalog.obj_description(c.oid, 'pg_class') AS comment
+FROM pg_catalog.pg_class c
+JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+WHERE n.nspname = $1 AND c.relname = $2";
+
+const COLUMN_COMMENTS_SQL: &str = "
+SELECT a.attname::text AS name, pg_catalog.col_description(c.oid, a.attnum) AS comment
+FROM pg_catalog.pg_class c
+JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+JOIN pg_catalog.pg_attribute a ON a.attrelid = c.oid AND a.attnum > 0 AND NOT a.attisdropped
+WHERE n.nspname = $1 AND c.relname = $2 AND pg_catalog.col_description(c.oid, a.attnum) IS NOT NULL
+ORDER BY a.attnum";
+
+/// The SQL that creates one table or partition; `None` when it is not one. Privileges and owned
+/// sequences are not part of it.
+pub async fn get_table_script(
+    driver: &PostgresDriver,
+    schema: &str,
+    table: &str,
+) -> Result<Option<String>> {
+    let of_table = |sql: &str| {
+        sql.replace("NOT_FROM_EXTENSION", "true")
+            .replace(NOT_A_PARTITION, "")
+            .replace("n.nspname = $1", "n.nspname = $1 AND c.relname = $2")
+    };
+    let statements = [
+        of_table(TABLES_SQL),
+        of_table(CONSTRAINTS_SQL),
+        // An index attached to the one of the partitioned table is created with the partition.
+        of_table(INDEXES_SQL).replace(
+            "ORDER BY",
+            "AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_inherits h WHERE h.inhrelid = i.oid) ORDER BY",
+        ),
+        of_table(TRIGGERS_SQL),
+        EXTRAS_SQL.to_string(),
+        COLUMN_COMMENTS_SQL.to_string(),
+    ];
+    let statements = statements.iter().map(String::as_str).collect::<Vec<_>>();
+    let results = driver
+        .catalog_snapshot(&statements, &[&schema, &table])
+        .await?;
+    let [tables, constraints, indexes, triggers, extras, comments] = results.as_slice() else {
+        return Ok(None);
+    };
+    let tables = read_tables(tables, constraints, indexes, triggers);
+    let (Some(snapshot), Some(row)) = (tables.get(table), extras.first()) else {
+        return Ok(None);
+    };
+    let extras = TableExtras {
+        unlogged: get_bool(row, "unlogged"),
+        parents: row.try_get("parents").unwrap_or_default(),
+        partition_bound: get_opt_str(row, "bound"),
+        comment: get_opt_str(row, "comment"),
+        column_comments: comments
+            .iter()
+            .map(|row| (get_str(row, "name"), get_str(row, "comment")))
+            .collect(),
+    };
+    let qualified = format!("{}.{}", quote_if_needed(schema), quote_if_needed(table));
+    Ok(Some(table_script(&qualified, snapshot, &extras)))
 }

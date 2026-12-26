@@ -20,6 +20,13 @@ pub struct DbConnection {
     pub user: String,
     #[serde(default)]
     pub ssl: bool,
+    /// With `ssl`, also requires a trusted server certificate issued for `host`. Off means
+    /// "encrypt, accept any certificate", which is what connections saved by older versions get.
+    #[serde(default)]
+    pub ssl_verify: bool,
+    /// PEM file with the CAs trusted by `ssl_verify`; the system's CAs when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ssl_ca_path: Option<String>,
     #[serde(default)]
     pub ssh_enabled: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -60,6 +67,70 @@ pub struct DbConnectionDraft {
     pub ssl: bool,
 }
 
+impl DbConnection {
+    /// This connection pointed at another database of the same server, as its own session. It
+    /// keeps the environment and read-only mode; the label names the database.
+    pub fn for_database(&self, database: &str) -> Self {
+        Self {
+            id: database_session_id(&self.id, database),
+            label: format!("{} / {database}", self.label),
+            database: database.to_string(),
+            ..self.clone()
+        }
+    }
+
+    /// Whether a session opened with `other` is still valid for `self`: only the label, favorite
+    /// and environment, which do not affect the session, may differ.
+    pub fn same_session(&self, other: &Self) -> bool {
+        let comparable = |conn: &Self| Self {
+            label: String::new(),
+            favorite: false,
+            environment: None,
+            ..conn.clone()
+        };
+        comparable(self) == comparable(other)
+    }
+
+    /// The TLS mode the connection asks for.
+    pub fn tls_mode(&self) -> TlsMode {
+        match (self.ssl, self.ssl_verify) {
+            (false, _) => TlsMode::Disabled,
+            (true, false) => TlsMode::Encrypt,
+            (true, true) => TlsMode::Verify {
+                ca_path: self.ssl_ca_path.clone(),
+            },
+        }
+    }
+}
+
+/// Separates a saved connection's id from a database name in the id of a database session.
+const DATABASE_SESSION_SEPARATOR: &str = "::";
+
+/// Id of the session a saved connection opens in another database of the same server.
+pub fn database_session_id(connection_id: &str, database: &str) -> String {
+    format!("{connection_id}{DATABASE_SESSION_SEPARATOR}{database}")
+}
+
+/// Splits an id into the saved connection's id and, for a database session, the database.
+pub fn split_session_id(id: &str) -> (&str, Option<&str>) {
+    match id.split_once(DATABASE_SESSION_SEPARATOR) {
+        Some((connection_id, database)) => (connection_id, Some(database)),
+        None => (id, None),
+    }
+}
+
+/// How a connection uses TLS.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TlsMode {
+    Disabled,
+    /// Encrypt without checking who the server is.
+    Encrypt,
+    /// Encrypt and require a certificate issued for the host by a trusted CA.
+    Verify {
+        ca_path: Option<String>,
+    },
+}
+
 impl Default for DbConnection {
     fn default() -> Self {
         Self {
@@ -70,6 +141,8 @@ impl Default for DbConnection {
             database: String::new(),
             user: String::new(),
             ssl: false,
+            ssl_verify: false,
+            ssl_ca_path: None,
             ssh_enabled: false,
             ssh_host: None,
             ssh_port: None,

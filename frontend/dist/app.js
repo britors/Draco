@@ -1,9 +1,14 @@
 import { resultRowToText, resultToTsv, serializeResult } from './result-export.js';
 import { highlightSqlIncremental } from './sql-highlight.js';
+import { statementAt } from './sql-statement.js';
+import { explainTree } from './explain-plan.js';
 import { applySuggestion, buildCompletionIndex, suggest } from './sql-autocomplete.js';
 import { visibleRange } from './virtual-list.js';
-import { groupSchemaObjects, schemaObjectSql } from './explorer-navigation.js';
+import { explorerDatabases, explorerMenuActions, groupSchemaObjects, qualifiedName, schemaGroups, schemaObjectSql, sqlName, tableSelectSql } from './explorer-navigation.js';
+import { openContextMenu } from './context-menu.js';
+import { nextTableSort, TABLE_FILTER_OPERATORS, tableFilterLabel, tableFilterNeedsValue } from './table-view.js';
 import { clampResultColumnWidth } from './result-columns.js';
+import { SAMPLE_MS, addSample, barChart, lineChart, transactionRates, usageMeter } from './dashboard-charts.js';
 import { AI_QUERY_REVIEW_FOCUSES, buildAiQueryReviewMessage } from './ai-query-review.js';
 import { assembleFunctionDdl, formatFunctionParameters, parseFunctionParameters, sliceFunctionDdl } from './function-ddl.js';
 import { applyTranslations, createTranslator, errorMessage, resolveLocale } from './i18n.js';
@@ -20,7 +25,7 @@ const WRITE_COMMANDS = new Set([
   'drop_extension', 'insert_table_row', 'install_extension', 'next_sequence_value', 'reset_query_stats',
   'run_restore', 'run_routine', 'run_table_import', 'run_table_maintenance', 'save_function_definition', 'save_index_definition',
   'save_sequence_definition', 'save_trigger_definition', 'save_view_definition', 'set_cron_job_active',
-  'set_sequence_value', 'update_cron_job', 'update_role', 'update_table_cell',
+  'set_sequence_value', 'terminate_session', 'update_cron_job', 'update_role', 'update_table_cell',
 ]);
 // Free-form SQL is only confirmed when the heuristic sees a possible write; on read-only
 // connections PostgreSQL itself rejects the write, so no confirmation is asked there.
@@ -54,7 +59,7 @@ const currentWindow = window.__TAURI__?.window?.getCurrentWindow?.();
 const t = createTranslator(resolveLocale(navigator.languages?.length ? navigator.languages : [navigator.language]));
 document.documentElement.lang = t.locale;
 applyTranslations(document, t);
-const state = { connections: [], selectedConnectionId: null, selectedSchema: null, explorerFilter: '', explorerFilterRequest: 0, explorerConnectionRequest: 0, lastTested: null, result: null, currentQueryId: null, currentQueryOperationId: null, cancelRequested: false, currentOperationId: null, preferences: { version: '2.3.0', theme: 'dark', accent: 'coral', check_updates_on_startup: true, programming_workspace: null, notify_long_operations: true }, releaseUrl: '', queryTabs: [{ id: 1, label: t('query.tabLabel', { number: 1 }), sql: '' }], currentQueryTabId: 1 };
+const state = { view: 'connections', objectTabs: [], connections: [], databases: {}, selectedConnectionId: null, selectedSchema: null, explorerFilter: '', explorerFilterRequest: 0, explorerConnectionRequest: 0, lastTested: null, result: null, currentQueryId: null, currentQueryOperationId: null, cancelRequested: false, currentOperationId: null, preferences: { version: '2.3.1', theme: 'dark', accent: 'coral', check_updates_on_startup: true, programming_workspace: null, notify_long_operations: true }, releaseUrl: '', queryTabs: [{ id: 1, label: t('query.tabLabel', { number: 1 }), sql: '' }], currentQueryTabId: 1 };
 let dialogResolver = null;
 let aiReviewRequest = null;
 let aiReviewReturnFocus = null;
@@ -68,13 +73,7 @@ const ASSISTANT_BACK_LABELS = { query: t('assistant.backToSqlEditor'), programmi
 
 const PIX_KEY = 'britors@live.com';
 const PIX_COPY_AND_PASTE = '00020126380014BR.GOV.BCB.PIX0116britors@live.com5204000053039865802BR5906BRITOR6009SAO PAULO62070503***63044B68';
-const ACCENTS = {
-  coral: ['#d96558', '#ffb09a', '217, 101, 88'],
-  blue: ['#507bd8', '#a9c4ff', '80, 123, 216'],
-  green: ['#3f9f72', '#98e0b7', '63, 159, 114'],
-  purple: ['#8a62d1', '#cdb4ff', '138, 98, 209'],
-  amber: ['#c48932', '#f2c879', '196, 137, 50'],
-};
+const ACCENTS = ['coral', 'blue', 'green', 'purple', 'amber'];
 
 const byId = (id) => document.getElementById(id);
 const value = (id) => byId(id).value.trim();
@@ -84,12 +83,13 @@ const numberOrNull = (id) => value(id) ? Number(value(id)) : null;
 
 function applyAppearance(preferences) {
   const root = document.documentElement;
-  const accent = ACCENTS[preferences.accent] || ACCENTS.coral;
   root.dataset.theme = preferences.theme === 'light' ? 'light' : 'dark';
-  root.dataset.accent = ACCENTS[preferences.accent] ? preferences.accent : 'coral';
-  root.style.setProperty('--color-action', accent[0]);
-  root.style.setProperty('--color-action-soft', accent[1]);
-  root.style.setProperty('--focus-ring', `0 0 0 3px rgba(${accent[2]}, .22)`);
+  root.dataset.accent = ACCENTS.includes(preferences.accent) ? preferences.accent : 'coral';
+  const light = root.dataset.theme === 'light';
+  const toggle = byId('theme-toggle');
+  toggle.replaceChildren(icon(light ? 'moon' : 'theme'));
+  toggle.title = t(light ? 'app.useDarkTheme' : 'app.useLightTheme');
+  toggle.setAttribute('aria-label', toggle.title);
   document.querySelector('meta[name="color-scheme"]')?.setAttribute('content', root.dataset.theme);
 }
 
@@ -409,19 +409,46 @@ function showPreferenceSection(name) {
 }
 
 let sqlHighlightCache = [];
+let markedStatement = -1;
+
+// The statement "Run query" would execute, marked only when there is more than one to choose from.
+function statementToMark(editor) {
+  if (editor.selectionStart !== editor.selectionEnd) return -1;
+  const statement = statementAt(editor.value, editor.selectionStart);
+  return statement && !statement.only ? statement.index : -1;
+}
+
+function syncCurrentStatement() {
+  if (statementToMark(byId('sql-editor')) !== markedStatement) syncEditorHighlight();
+}
 
 function syncEditorHighlight() {
   const editor = byId('sql-editor');
   const overlay = byId('sql-editor-highlight');
-  const highlighted = highlightSqlIncremental(editor.value, sqlHighlightCache);
+  markedStatement = statementToMark(editor);
+  const highlighted = highlightSqlIncremental(editor.value, sqlHighlightCache, markedStatement);
   sqlHighlightCache = highlighted.cache;
   overlay.innerHTML = highlighted.html;
   overlay.scrollTop = editor.scrollTop;
   overlay.scrollLeft = editor.scrollLeft;
+  syncEditorLines();
 }
 
-function setEditorValue(text) {
+let editorLineCount = 1;
+
+function syncEditorLines() {
+  const lines = byId('sql-editor-lines');
+  const count = byId('sql-editor').value.split('\n').length;
+  if (count !== editorLineCount) {
+    editorLineCount = count;
+    lines.textContent = Array.from({ length: count }, (_, index) => index + 1).join('\n');
+  }
+  lines.scrollTop = byId('sql-editor').scrollTop;
+}
+
+function setEditorValue(text, cursor = 0) {
   byId('sql-editor').value = text;
+  byId('sql-editor').setSelectionRange(cursor, cursor);
   syncEditorHighlight();
   hideAutocomplete();
 }
@@ -509,7 +536,7 @@ function caretPixelPosition(textarea, offset) {
   }
   mirror.style.position = 'absolute';
   mirror.style.visibility = 'hidden';
-  mirror.style.whiteSpace = 'pre-wrap';
+  mirror.style.whiteSpace = style.whiteSpace;
   mirror.style.wordWrap = 'break-word';
   mirror.style.top = '0';
   mirror.style.left = '-9999px';
@@ -568,9 +595,66 @@ async function updateProgrammingAutocomplete() {
   await updateAutocompleteFor(byId('programming-editor'), byId('programming-sql-autocomplete'), programmingEditorTarget?.id);
 }
 
+function currentQueryTab() {
+  return state.queryTabs.find((item) => item.id === state.currentQueryTabId);
+}
+
 function saveCurrentQueryTab() {
-  const tab = state.queryTabs.find((item) => item.id === state.currentQueryTabId);
-  if (tab) tab.sql = byId('sql-editor').value;
+  const tab = currentQueryTab();
+  if (!tab) return;
+  tab.sql = byId('sql-editor').value;
+  tab.cursor = byId('sql-editor').selectionStart;
+  // Keeps the connection of a closed session, so the tab gets it back after reconnecting.
+  tab.connectionId = byId('query-connection').value || tab.connectionId;
+}
+
+function hasUnsavedSql(tab) {
+  return Boolean(tab.sql.trim()) && tab.sql !== tab.savedSql;
+}
+
+function markUnsavedSql() {
+  saveCurrentQueryTab();
+  byId('query-tabs').querySelector('[data-current-query]')?.classList.toggle('unsaved', hasUnsavedSql(currentQueryTab()));
+}
+
+function icon(name) {
+  const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  svg.setAttribute('class', 'icon');
+  svg.setAttribute('aria-hidden', 'true');
+  const use = document.createElementNS('http://www.w3.org/2000/svg', 'use');
+  use.setAttribute('href', `#icon-${name}`);
+  svg.append(use);
+  return svg;
+}
+
+function documentTab({ label, title, iconName, selected, onSelect, onClose }) {
+  const wrap = document.createElement('div');
+  wrap.className = 'query-tab-wrap';
+  wrap.classList.toggle('active', selected);
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.className = 'query-tab';
+  button.role = 'tab';
+  button.ariaSelected = String(selected);
+  const text = document.createElement('span');
+  text.textContent = label;
+  button.append(icon(iconName), text);
+  button.title = title;
+  button.addEventListener('click', onSelect);
+  const close = document.createElement('button');
+  close.type = 'button';
+  close.className = 'query-tab-close';
+  close.textContent = '×';
+  close.title = t('query.tabClose', { label });
+  close.setAttribute('aria-label', close.title);
+  close.addEventListener('click', (event) => { event.stopPropagation(); onClose(); });
+  wrap.append(button, close);
+  return { wrap, button };
+}
+
+function showSqlEditor() {
+  if (state.view !== 'query') switchView('query');
+  showQueryWorkspaceSection('editor');
 }
 
 function renderQueryTabs() {
@@ -578,37 +662,56 @@ function renderQueryTabs() {
   if (!tabs) return;
   tabs.replaceChildren();
   for (const tab of state.queryTabs) {
-    const wrap = document.createElement('div');
-    wrap.className = 'query-tab-wrap';
-    const selected = tab.id === state.currentQueryTabId;
-    wrap.classList.toggle('active', selected);
-    const button = document.createElement('button');
-    button.type = 'button';
-    button.className = 'query-tab';
-    button.role = 'tab';
-    button.ariaSelected = String(selected);
-    button.textContent = tab.label;
-    button.title = t('query.tabRenameHint');
-    button.addEventListener('click', () => selectQueryTab(tab.id));
+    const current = tab.id === state.currentQueryTabId;
+    const { wrap, button } = documentTab({
+      label: tab.label, title: t('query.tabRenameHint'), iconName: 'query', selected: current && state.view === 'query',
+      onSelect: () => { showSqlEditor(); selectQueryTab(tab.id); }, onClose: () => closeQueryTab(tab.id),
+    });
     button.addEventListener('dblclick', (event) => { event.preventDefault(); void renameQueryTab(tab.id); });
-    const close = document.createElement('button');
-    close.type = 'button';
-    close.className = 'query-tab-close';
-    close.textContent = '×';
-    close.title = t('query.tabClose', { label: tab.label });
-    close.setAttribute('aria-label', close.title);
-    close.addEventListener('click', (event) => { event.stopPropagation(); closeQueryTab(tab.id); });
-    wrap.append(button, close);
+    if (current) wrap.dataset.currentQuery = '';
+    wrap.classList.toggle('unsaved', hasUnsavedSql(tab));
+    tabs.append(wrap);
+  }
+  for (const tab of state.objectTabs) {
+    const selected = state.view === 'explorer' && isShownObject(tab);
+    const { wrap } = documentTab({
+      label: tab.table, title: `${tab.schema}.${tab.table} · ${connectionById(tab.id)?.label || ''}`, iconName: 'table', selected,
+      onSelect: () => { if (selected) return; if (isShownObject(tab)) switchView('explorer'); else void openTable(tab.id, tab.schema, tab.table, tab.kind); },
+      onClose: () => closeObjectTab(tab),
+    });
     tabs.append(wrap);
   }
   const add = document.createElement('button');
   add.type = 'button';
   add.className = 'query-tab-new';
-  add.textContent = '+';
   add.title = t('query.newTab');
   add.setAttribute('aria-label', t('query.newTab'));
-  add.addEventListener('click', newQueryTab);
+  add.append(icon('plus'));
+  add.addEventListener('click', () => { const id = shownConnectionId(); showSqlEditor(); newQueryTab(id); });
   tabs.append(add);
+}
+
+function isShownObject({ id, schema, table }) {
+  return Boolean(explorerDetail) && explorerDetail.id === id && explorerDetail.schema === schema && explorerDetail.table === table;
+}
+
+function rememberObjectTab(id, schema, table, kind) {
+  if (!state.objectTabs.some((tab) => tab.id === id && tab.schema === schema && tab.table === table)) state.objectTabs.push({ id, schema, table, kind });
+}
+
+function closeObjectTab(tab) {
+  const index = state.objectTabs.indexOf(tab);
+  if (index === -1) return;
+  state.objectTabs.splice(index, 1);
+  if (isShownObject(tab)) {
+    const next = state.objectTabs[Math.max(0, index - 1)];
+    clearExplorerDetail(t('explorer.chooseObject'), t('explorer.chooseObjectHint'));
+    if (state.view === 'explorer') {
+      if (next) { void openTable(next.id, next.schema, next.table, next.kind); return; }
+      switchView('query');
+    }
+  }
+  renderQueryTabs();
 }
 
 function selectQueryTab(id) {
@@ -616,17 +719,26 @@ function selectQueryTab(id) {
   const tab = state.queryTabs.find((item) => item.id === id);
   if (!tab) return;
   state.currentQueryTabId = id;
-  setEditorValue(tab.sql);
+  setEditorValue(tab.sql, tab.cursor);
+  useQueryTabConnection(tab);
   renderQueryTabs();
   byId('sql-editor').focus();
 }
 
-function newQueryTab() {
+// Each tab runs on its own connection; a closed session leaves the tab without one.
+function useQueryTabConnection(tab) {
+  const select = byId('query-connection');
+  select.value = isConnected(tab.connectionId) ? tab.connectionId : '';
+  syncConnectionMarkers();
+}
+
+function newQueryTab(connectionId = byId('query-connection').value) {
   saveCurrentQueryTab();
   const next = Math.max(...state.queryTabs.map((item) => item.id), 0) + 1;
-  state.queryTabs.push({ id: next, label: t('query.tabLabel', { number: next }), sql: '' });
+  state.queryTabs.push({ id: next, label: t('query.tabLabel', { number: next }), sql: '', connectionId });
   state.currentQueryTabId = next;
   setEditorValue('');
+  useQueryTabConnection(currentQueryTab());
   renderQueryTabs();
   byId('sql-editor').focus();
 }
@@ -645,7 +757,8 @@ function closeQueryTab(id) {
   if (state.currentQueryTabId === id) {
     const next = state.queryTabs[Math.max(0, index - 1)];
     state.currentQueryTabId = next.id;
-    setEditorValue(next.sql);
+    setEditorValue(next.sql, next.cursor);
+    useQueryTabConnection(next);
   }
   renderQueryTabs();
 }
@@ -667,11 +780,45 @@ function openSqlInNewTab(sql, connectionId, label = null) {
   const firstLine = sql.split(/\r?\n/, 1)[0].trim();
   if (tab) {
     tab.sql = sql;
+    tab.connectionId = connectionId;
     tab.label = label || (firstLine.length > 28 ? `${firstLine.slice(0, 28)}…` : firstLine || tab.label);
   }
   setEditorValue(sql);
   byId('query-connection').value = connectionId; syncConnectionMarkers();
   renderQueryTabs();
+}
+
+async function openSqlFile() {
+  try {
+    const file = await invoke('open_sql_file');
+    if (!file) return;
+    saveCurrentQueryTab();
+    const current = state.queryTabs.find((item) => item.id === state.currentQueryTabId);
+    if (current?.sql.trim() || current?.fileId) openSqlInNewTab(file.content, byId('query-connection').value, file.name);
+    const tab = state.queryTabs.find((item) => item.id === state.currentQueryTabId);
+    tab.sql = file.content; tab.label = file.name; tab.fileId = file.file_id; tab.savedSql = file.content;
+    setEditorValue(file.content);
+    renderQueryTabs();
+    byId('query-status').textContent = t('sqlFile.opened', { name: file.name });
+    byId('sql-editor').focus();
+  } catch (error) {
+    await showAlert(errorMessage(error, t), t('sqlFile.openFailed'));
+  }
+}
+
+async function saveSqlFile(chooseName = false) {
+  saveCurrentQueryTab();
+  const tab = state.queryTabs.find((item) => item.id === state.currentQueryTabId);
+  if (!tab) return;
+  try {
+    const file = await invoke('save_sql_file', { content: tab.sql, fileId: chooseName ? null : tab.fileId ?? null, suggestedName: tab.fileId ? tab.label : null });
+    if (!file) return;
+    tab.label = file.name; tab.fileId = file.file_id; tab.savedSql = tab.sql;
+    renderQueryTabs();
+    byId('query-status').textContent = t('sqlFile.saved', { name: file.name });
+  } catch (error) {
+    await showAlert(errorMessage(error, t), t('sqlFile.saveFailed'));
+  }
 }
 
 async function saveCurrentSnippet() {
@@ -690,6 +837,15 @@ function selectedQueryText() {
   const editor = byId('sql-editor');
   const selected = editor.value.slice(editor.selectionStart, editor.selectionEnd).trim();
   return selected || editor.value;
+}
+
+// What "Run query" and "Explain" execute: the selection or the statement under the cursor.
+function sqlToRun() {
+  const editor = byId('sql-editor');
+  const selection = editor.value.slice(editor.selectionStart, editor.selectionEnd).trim();
+  if (selection) return { sql: selection, source: 'selection' };
+  const statement = statementAt(editor.value, editor.selectionStart);
+  return { sql: statement?.sql || '', source: statement && !statement.only ? 'statement' : 'editor' };
 }
 
 function formatSql(sql) {
@@ -723,6 +879,8 @@ function connectionInput() {
     database: value('database'),
     user: value('user'),
     ssl: byId('ssl').checked,
+    ssl_verify: byId('ssl').checked && byId('ssl-verify').checked,
+    ssl_ca_path: byId('ssl').checked && byId('ssl-verify').checked ? optional('ssl-ca-path') : null,
     ssh_enabled: byId('ssh-enabled').checked,
     ssh_host: optional('ssh-host'),
     ssh_port: numberOrNull('ssh-port'),
@@ -736,6 +894,18 @@ function connectionInput() {
     environment: byId('environment').value || null,
     read_only: byId('read-only').checked,
   };
+}
+
+function fillTlsFields(source) {
+  byId('ssl').checked = source?.ssl ?? false;
+  byId('ssl-verify').checked = source?.ssl_verify ?? false;
+  byId('ssl-ca-path').value = source?.ssl_ca_path || '';
+  syncTlsFields();
+}
+
+function syncTlsFields() {
+  byId('tls-verification').hidden = !byId('ssl').checked;
+  byId('ssl-ca-row').hidden = !byId('ssl-verify').checked;
 }
 
 const ENVIRONMENTS = ['development', 'staging', 'production'];
@@ -791,6 +961,97 @@ function syncConnectionMarkers() {
   const queryConnection = connectionById(byId('query-connection').value);
   editor.dataset.environment = queryConnection?.environment || '';
   editor.toggleAttribute('data-read-only', Boolean(queryConnection?.read_only));
+  renderActiveConnection();
+}
+
+const SCREEN_CONNECTIONS = { query: 'query-connection', dashboard: 'dashboard-connection', programming: 'programming-connection', admin: 'admin-connection', assistant: 'assistant-connection' };
+
+function isConnected(id) {
+  return connectionById(id)?.state === 'connected';
+}
+
+// The top bar always names the connection of what is on screen, never only the tree selection.
+function shownConnectionId() {
+  const select = SCREEN_CONNECTIONS[state.view];
+  if (select) return byId(select).value;
+  if (state.view === 'explorer' && explorerDetail) return explorerDetail.id;
+  return isConnected(state.selectedConnectionId) ? state.selectedConnectionId : '';
+}
+
+function renderActiveConnection() {
+  const queryConnection = connectionById(byId('query-connection').value);
+  byId('query-connection-name').textContent = queryConnection ? connectionOptionName(queryConnection) : t('query.chooseConnection');
+  byId('query-connection-button').toggleAttribute('data-missing', !queryConnection);
+  const connection = connectionById(shownConnectionId());
+  byId('active-connection-name').textContent = connection ? connectionOptionName(connection) : t('switcher.none');
+  byId('active-connection-badges').replaceChildren(...connectionBadges(connection));
+  document.body.dataset.environment = connection?.environment || '';
+  byId('status-connection').textContent = connection ? `${connection.user}@${connection.host}:${connection.port}/${connection.database}${connection.ssh_enabled ? ' · SSH' : ''}` : '';
+  byId('status-write-mode').textContent = !connection ? '' : t(connection.read_only ? 'status.writesBlocked' : connection.environment === 'production' ? 'status.writesConfirmed' : 'status.writesAllowed');
+}
+
+function connectionOptionName(connection) {
+  return connection.parent_id ? connection.label : `${connection.label} / ${connection.database}`;
+}
+
+function setScreenConnection(selectId, id) {
+  const select = byId(selectId);
+  if (select.disabled || select.value === id || !isConnected(id)) return;
+  select.value = id;
+  select.dispatchEvent(new Event('change'));
+}
+
+// Screens other than the SQL editor follow the connection of the screen the user came from.
+function carryConnection(view, id) {
+  const selectId = SCREEN_CONNECTIONS[view];
+  if (!selectId || !isConnected(id)) return;
+  if (view === 'query' && (byId(selectId).disabled || (byId(selectId).value && byId('sql-editor').value.trim()))) return;
+  if (view === 'programming' && !byId('programming-editor-screen').hidden) return;
+  byId(selectId).value = id;
+  if (view === 'query') currentQueryTab().connectionId = id;
+  if (view === 'admin') setScreenConnection('backup-connection', id);
+}
+
+async function chooseConnection(id) {
+  if (!isConnected(id)) {
+    await connect(id, true);
+    if (!isConnected(id)) { await showAlert(connectionById(id)?.error || t('connections.connectionFailed'), t('explorer.connectFailedTitle')); return; }
+  }
+  const selectId = SCREEN_CONNECTIONS[state.view];
+  if (selectId) setScreenConnection(selectId, id);
+  if (state.view === 'admin') setScreenConnection('backup-connection', id);
+  if (state.view === 'explorer' && explorerDetail && explorerDetail.id !== id) clearExplorerDetail(t('explorer.chooseObject'), t('explorer.chooseObjectHint'));
+  await selectExplorerSession(id);
+  syncConnectionMarkers();
+}
+
+// Lists the saved connections and, below each connected one, every database it can open.
+function openConnectionSwitcher(button) {
+  const bounds = button.getBoundingClientRect();
+  const shown = shownConnectionId();
+  const label = (id, name, ...details) => [`${id === shown ? '✓ ' : ''}${name}`, ...details].filter(Boolean).join(' · ');
+  const items = state.connections.filter((connection) => !connection.parent_id).flatMap((connection) => {
+    const details = [connection.environment && t(`environment.${connection.environment}`), connection.read_only && t('environment.readOnly')];
+    const databases = isConnected(connection.id) ? explorerDatabases(state.databases[connection.id], state.connections) : [];
+    if (!databases.length) return [{ label: label(connection.id, connectionOptionName(connection), ...details, !isConnected(connection.id) && t('switcher.connect')), action: () => void chooseConnection(connection.id) }];
+    return databases.map((database) => ({
+      label: label(database.sessionId, `${connection.label} / ${database.name}`, ...details),
+      action: () => void chooseDatabase(connection.id, database),
+    }));
+  });
+  openContextMenu({ x: bounds.left, y: bounds.bottom + 6, label: t('switcher.title'), items: [...items, ...(items.length ? [null] : []), { label: t('switcher.manage'), action: () => switchView('connections') }], returnFocus: button });
+}
+
+async function chooseDatabase(connectionId, database) {
+  const id = database.open ? database.sessionId : await openDatabase(connectionId, database.name);
+  if (id) await chooseConnection(id);
+}
+
+// A query with nothing typed yet follows the database picked in the tree; typed SQL never moves.
+function followTreeConnection(id) {
+  if (state.view !== 'query' || shownConnectionId() === id) return;
+  carryConnection('query', id);
+  syncConnectionMarkers();
 }
 
 function connectionRequest() {
@@ -809,11 +1070,21 @@ function clearCredentials() {
   byId('jump-password').value = '';
 }
 
+// Sessions in other databases are listed with the connections, so every selector offers them, but
+// only saved connections can be edited or deleted.
+function savedConnections() {
+  return state.connections.filter((connection) => !connection.parent_id);
+}
+
 function renderConnections() {
   const list = byId('connection-list');
   list.replaceChildren();
-  byId('connection-count').textContent = t('connections.count', { count: state.connections.length });
-  if (!state.connections.length) {
+  byId('connection-count').textContent = t('connections.count', { count: savedConnections().length });
+  if (state.connectionsError) {
+    list.append(errorState(t('connections.damagedTitle'), errorMessage(state.connectionsError, t)));
+    return;
+  }
+  if (!savedConnections().length) {
     const empty = document.createElement('div');
     empty.className = 'empty-state';
     const title = document.createElement('strong');
@@ -824,7 +1095,7 @@ function renderConnections() {
     list.append(empty);
     return;
   }
-  const connections = [...state.connections].sort((left, right) => Number(right.favorite) - Number(left.favorite));
+  const connections = savedConnections().sort((left, right) => Number(right.favorite) - Number(left.favorite));
   for (const connection of connections) {
     const card = document.createElement('article');
     card.className = 'connection-card';
@@ -870,6 +1141,13 @@ function renderConnections() {
     remove.addEventListener('click', () => deleteConnection(connection.id));
     actions.append(connectButton, edit, remove);
     card.append(meta, actions, detail);
+    if (connection.state === 'error' && connection.error) {
+      const failure = document.createElement('div');
+      failure.className = 'connection-error';
+      failure.setAttribute('role', 'alert');
+      failure.textContent = connection.error;
+      card.append(failure);
+    }
     list.append(card);
   }
 }
@@ -883,7 +1161,7 @@ function showForm(connection = null) {
   byId('port').value = connection?.port ?? 5432;
   byId('database').value = connection?.database ?? '';
   byId('user').value = connection?.user ?? '';
-  byId('ssl').checked = connection?.ssl ?? false;
+  fillTlsFields(connection);
   byId('favorite').checked = connection?.favorite ?? false;
   byId('environment').value = connection?.environment ?? '';
   byId('read-only').checked = connection?.read_only ?? false;
@@ -909,14 +1187,45 @@ function hideForm() {
 }
 
 async function refreshConnections() {
-  state.connections = await invoke('list_connections');
+  state.connectionsError = null;
+  try {
+    state.connections = await invoke('list_connections');
+  } catch (error) {
+    if (error?.code !== 'storage_damaged') throw error;
+    state.connections = [];
+    state.connectionsError = error;
+  }
+  for (const id of Object.keys(state.databases)) {
+    if (connectionById(id)?.state !== 'connected') delete state.databases[id];
+  }
+  for (const id of explorerTrees.keys()) {
+    if (connectionById(id)?.state !== 'connected') explorerTrees.delete(id);
+  }
+  if (explorerDetail && connectionById(explorerDetail.id)?.state !== 'connected') {
+    clearExplorerDetail(t('explorer.sessionClosed'), t('explorer.sessionClosedHint'));
+  }
+  if (state.selectedConnectionId && !connectionById(state.selectedConnectionId)) {
+    state.selectedConnectionId = null;
+    state.selectedSchema = null;
+    byId('explorer-status').textContent = '';
+    updateExplorerObjectActions();
+  }
+  state.objectTabs = state.objectTabs.filter((tab) => isConnected(tab.id));
   renderConnections();
   renderExplorerConnections();
   renderQueryConnections();
   renderAdvancedConnections();
+  renderQueryTabs();
 }
 
-async function connect(id) {
+// Only failures the user can fix in the form are detailed; the rest keeps the generic message.
+function connectionErrorMessage(error, fallbackKey) {
+  const explained = ['connection_failed', 'certificate_rejected', 'ca_certificates', 'invalid_input', 'connection_not_found', 'connection_busy', 'storage_damaged'].includes(error?.code);
+  return explained ? errorMessage(error, t) : t(fallbackKey);
+}
+
+// `stay` keeps the current view: expanding a connection in the Explorer must not leave the tree.
+async function connect(id, stay = false) {
   const connection = state.connections.find((item) => item.id === id);
   if (!connection) return;
   connection.state = 'connecting';
@@ -929,11 +1238,13 @@ async function connect(id) {
     renderExplorerConnections();
     renderQueryConnections();
     renderAdvancedConnections();
+    if (!byId('query-connection').value) carryConnection('query', id);
     byId('dashboard-connection').value = id; syncConnectionMarkers();
-    switchView('dashboard');
+    if (!stay) switchView('dashboard');
+    if (!stay) void openExplorer(id);
   } catch (error) {
     connection.state = 'error';
-    connection.error = t('connections.connectionFailed');
+    connection.error = connectionErrorMessage(error, 'connections.connectionFailed');
     renderConnections();
   }
 }
@@ -969,7 +1280,7 @@ async function testCurrentConnection() {
     return true;
   } catch (error) {
     state.lastTested = null;
-    setStatus(t('connectionForm.testFailed'), 'error');
+    setStatus(connectionErrorMessage(error, 'connectionForm.testFailed'), 'error');
     return false;
   } finally {
     byId('test-connection').disabled = false;
@@ -993,11 +1304,10 @@ async function fillFromConnectionUrl() {
     byId('port').value = parsed.port;
     byId('database').value = parsed.database;
     byId('user').value = parsed.user;
-    byId('ssl').checked = parsed.ssl;
+    fillTlsFields(parsed);
     if (parsed.password) byId('password').value = parsed.password;
     state.lastTested = null;
     const notes = [t('connectionUrl.filled')];
-    if (parsed.ssl_verification_downgraded) notes.push(t('connectionUrl.sslNotVerified'));
     if (parsed.ignored_parameters.length) notes.push(t('connectionUrl.ignored', { names: parsed.ignored_parameters.join(', ') }));
     setStatus(notes.join(' '), 'success');
     (parsed.user ? byId('label') : byId('user')).focus();
@@ -1074,7 +1384,7 @@ function renderConnectionImport(results = new Map()) {
     const badges = document.createElement('span');
     badges.className = 'connection-import-badges';
     const tags = [t(`connectionImport.from.${candidate.source}`)];
-    if (candidate.ssl) tags.push(t(candidate.ssl_verification_downgraded ? 'connectionImport.tlsUnverified' : 'connectionImport.tls'));
+    if (candidate.ssl) tags.push(t(candidate.ssl_verify ? 'connectionImport.tlsVerified' : 'connectionImport.tls'));
     tags.push(t(candidate.has_password ? 'connectionImport.hasPassword' : 'connectionImport.noPassword'));
     if (candidate.already_saved) tags.push(t('connectionImport.alreadySaved'));
     if (result) tags.push(t(`connectionImport.status.${result.status}`));
@@ -1128,34 +1438,249 @@ async function saveCurrentConnection(event) {
     hideForm();
     await refreshConnections();
   } catch (error) {
-    setStatus(t('connectionForm.saveFailed'), 'error');
+    setStatus(error?.code === 'storage_damaged' ? errorMessage(error, t) : t('connectionForm.saveFailed'), 'error');
   }
 }
 
+// Each open session keeps its schemas in one element, moved into place whenever the tree is drawn
+// again. That is what lets several databases stay expanded at once.
+const explorerTrees = new Map();
+// Collapsed rows, as `connection:<id>` or `session:<id>`.
+const explorerCollapsed = new Set();
+// What each row can do: `menu()` returns its context menu and `toggle(open)` expands or collapses it.
+const explorerRows = new WeakMap();
+
+function explorerTree(id) {
+  let tree = explorerTrees.get(id);
+  if (!tree) {
+    tree = document.createElement('div');
+    tree.className = 'tree-children explorer-schemas';
+    tree.dataset.session = id;
+    explorerTrees.set(id, tree);
+  }
+  return tree;
+}
+
+function setExplorerCollapsed(key, collapsed) {
+  if (collapsed) explorerCollapsed.add(key); else explorerCollapsed.delete(key);
+  renderExplorerConnections();
+}
+
+function treeMarker(expanded) {
+  const marker = document.createElement('span');
+  marker.className = 'tree-folder-marker';
+  marker.setAttribute('aria-hidden', 'true');
+  marker.textContent = expanded ? '▾' : '▸';
+  return marker;
+}
+
 function renderExplorerConnections() {
-  const pane = byId('explorer-connections');
+  const pane = byId('explorer-tree');
+  const { scrollTop } = pane;
+  const focused = pane.contains(document.activeElement) ? document.activeElement : null;
   pane.replaceChildren();
-  for (const connection of state.connections) {
+  const selectedParent = connectionById(state.selectedConnectionId)?.parent_id;
+  for (const connection of savedConnections()) {
+    const key = `connection:${connection.id}`;
+    const selected = [state.selectedConnectionId, selectedParent].includes(connection.id);
+    const databases = connection.state === 'connected' && state.databases[connection.id];
+    const loaded = Boolean(databases) || explorerTrees.has(connection.id);
+    const expanded = loaded && !explorerCollapsed.has(key);
     const item = document.createElement('button');
     item.type = 'button';
-    item.className = `tree-item ${state.selectedConnectionId === connection.id ? 'selected' : ''}`;
+    item.className = `tree-item ${selected ? 'selected' : ''}`;
+    item.dataset.treeKey = key;
+    item.setAttribute('aria-expanded', String(expanded));
     const name = document.createElement('span');
+    name.className = 'tree-item-label';
     name.textContent = connection.label;
-    item.append(name, ...connectionBadges(connection));
-    item.addEventListener('click', () => openExplorer(connection.id));
+    item.append(treeMarker(expanded), name, ...connectionBadges(connection));
+    const toggle = (open) => (loaded ? setExplorerCollapsed(key, !open) : openExplorer(connection.id));
+    item.addEventListener('click', () => (selected && loaded ? toggle(!expanded) : selectExplorerSession(connection.id)));
+    explorerRows.set(item, { toggle });
     pane.append(item);
+    if (!expanded) continue;
+    if (databases) pane.append(explorerDatabaseList(connection));
+    else pane.append(explorerTree(connection.id));
   }
-  if (!state.connections.length) {
+  if (!savedConnections().length) {
     const empty = document.createElement('div');
     empty.className = 'empty-state';
     empty.textContent = t('explorer.noConnections');
     pane.append(empty);
   }
+  pane.scrollTop = scrollTop;
+  if (focused?.isConnected) focused.focus({ preventScroll: true });
+  else if (focused) [...pane.querySelectorAll('[data-tree-key]')].find((item) => item.dataset.treeKey === focused.dataset.treeKey)?.focus({ preventScroll: true });
+}
+
+function explorerDatabaseList(connection) {
+  const list = document.createElement('div');
+  list.className = 'tree-children explorer-databases';
+  list.setAttribute('role', 'group');
+  list.setAttribute('aria-label', t('explorer.databasesOf', { name: connection.label }));
+  for (const database of explorerDatabases(state.databases[connection.id], state.connections, state.selectedConnectionId)) {
+    const key = `session:${database.sessionId}`;
+    const loaded = database.open && explorerTrees.has(database.sessionId);
+    const expanded = loaded && !explorerCollapsed.has(key);
+    const row = document.createElement('div');
+    row.className = 'explorer-database';
+    const item = document.createElement('button');
+    item.type = 'button';
+    item.className = `tree-item ${database.selected ? 'selected' : ''}`;
+    item.dataset.treeKey = key;
+    item.setAttribute('aria-expanded', String(expanded));
+    if (database.selected) item.setAttribute('aria-current', 'true');
+    const name = document.createElement('span');
+    name.className = 'tree-item-label';
+    name.textContent = database.name;
+    name.title = database.name;
+    item.append(treeMarker(expanded), name);
+    if (database.current || database.open) {
+      const marker = document.createElement('small');
+      marker.textContent = t(database.current ? 'explorer.databaseCurrent' : 'explorer.databaseOpen');
+      item.append(marker);
+    }
+    const open = () => (database.open ? selectExplorerSession(database.sessionId) : openDatabase(connection.id, database.name));
+    const toggle = (expand) => (loaded ? setExplorerCollapsed(key, !expand) : open());
+    item.addEventListener('click', () => (database.selected && loaded ? toggle(!expanded) : open()));
+    row.append(item);
+    addExplorerMenu(row, item, () => databaseMenu(connection, database), database.name, toggle);
+    list.append(row);
+    if (expanded) list.append(explorerTree(database.sessionId));
+  }
+  return list;
+}
+
+function databaseMenu(connection, database) {
+  const session = async () => (database.open ? database.sessionId : openDatabase(connection.id, database.name));
+  const run = {
+    openEditor: async () => { const id = await session(); if (id) openSqlInNewTab('', id, database.name); },
+    backup: async () => { const id = await session(); if (id) openBackupForConnection(id); },
+    refresh: () => openExplorer(database.sessionId),
+    close: () => disconnect(database.sessionId),
+  };
+  return explorerMenu('database', { open: database.open, current: database.current }, run);
+}
+
+function explorerMenu(kind, options, run) {
+  return explorerMenuActions(kind, options).map((item) => item && {
+    label: t(`explorer.menu.${item.id}`), disabled: item.disabled, danger: item.danger, action: () => void run[item.id](),
+  });
+}
+
+// Adds the visible "⋯" button; right click and Shift+F10 open the same menu.
+function addExplorerMenu(row, item, menu, name, toggle = null) {
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.className = 'button small tree-menu-button';
+  button.textContent = '⋯';
+  button.title = t('explorer.menuFor', { name });
+  button.setAttribute('aria-label', button.title);
+  button.setAttribute('aria-haspopup', 'menu');
+  row.append(button);
+  explorerRows.set(item, { menu, toggle, name });
+}
+
+function openExplorerMenu(item, x = null, y = null) {
+  const row = explorerRows.get(item);
+  if (!row?.menu) return false;
+  const bounds = item.getBoundingClientRect();
+  openContextMenu({
+    x: x ?? bounds.left + 24, y: y ?? bounds.bottom, label: t('explorer.menuFor', { name: row.name }), items: row.menu(), returnFocus: item,
+  });
+  return true;
+}
+
+function explorerRowItem(target) {
+  return target.closest('.tree-item') || target.closest('.explorer-database, .tree-object-row')?.querySelector('.tree-item');
+}
+
+// Arrows walk the visible rows; right and left expand, collapse or go to the parent. Visibility comes
+// from `hidden`, not from layout: measuring thousands of off-screen rows takes seconds.
+function handleExplorerKeydown(event) {
+  const item = event.target.closest('.tree-item, .tree-folder-toggle');
+  if (!item) return;
+  if (event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10')) {
+    if (openExplorerMenu(item)) event.preventDefault();
+    return;
+  }
+  if (event.ctrlKey || event.altKey || event.metaKey || event.shiftKey) return;
+  const expanded = item.getAttribute('aria-expanded');
+  const step = { ArrowDown: 1, ArrowUp: -1 }[event.key] || (event.key === 'ArrowRight' && expanded === 'true' ? 1 : 0);
+  if (step) {
+    const items = [...byId('explorer-tree').querySelectorAll('.tree-item, .tree-folder-toggle')].filter((node) => !node.closest('[hidden]'));
+    items[items.indexOf(item) + step]?.focus();
+  } else if (event.key === 'ArrowRight' && expanded === 'false') {
+    void explorerRows.get(item)?.toggle(true);
+  } else if (event.key === 'ArrowLeft' && expanded === 'true') {
+    void explorerRows.get(item)?.toggle(false);
+  } else if (event.key === 'ArrowLeft') {
+    const parent = item.closest('.tree-children, .tree-folder-children')?.previousElementSibling;
+    (parent?.matches('button') ? parent : parent?.querySelector('.tree-item'))?.focus();
+  } else return;
+  event.preventDefault();
+}
+
+// Goes to an already loaded session without reading its schemas again.
+async function selectExplorerSession(id) {
+  followTreeConnection(id);
+  if (explorerTrees.get(id)?.dataset.loaded !== 'true') { await openExplorer(id); return; }
+  if (state.selectedConnectionId !== id) selectExplorerSchema(id, null);
+  explorerCollapsed.delete(`session:${id}`);
+  explorerCollapsed.delete(`connection:${connectionById(id)?.parent_id || id}`);
+  renderExplorerConnections();
+}
+
+// The toolbar creates objects in the last schema used.
+function selectExplorerSchema(id, schema) {
+  const changed = state.selectedConnectionId !== id;
+  if (changed) ++state.explorerConnectionRequest;
+  state.selectedConnectionId = id;
+  state.selectedSchema = schema;
+  byId('explorer-status').textContent = '';
+  byId('open-erd').disabled = !schema;
+  updateExplorerObjectActions();
+  if (changed) renderExplorerConnections();
+  renderActiveConnection();
+}
+
+// The list is an addition to the Explorer: when it cannot be read, the connection's own database
+// still works as before.
+async function loadExplorerDatabases(id) {
+  try {
+    state.databases[id] = await invoke('list_databases', { id });
+  } catch { /* keeps the list already shown, if any */ }
+  renderExplorerConnections();
+}
+
+// Returns the new session's id, or null when the server refuses it.
+async function openDatabase(id, database) {
+  const request = ++state.explorerConnectionRequest;
+  byId('explorer-status').textContent = t('explorer.openingDatabase', { name: database });
+  try {
+    const session = await invoke('open_database', { id, database });
+    const others = state.connections.filter((item) => item.id !== session.id);
+    const parent = others.findIndex((item) => item.id === id);
+    others.splice(parent + 1, 0, session);
+    state.connections = others;
+    renderQueryConnections();
+    renderAdvancedConnections();
+    if (request !== state.explorerConnectionRequest) { renderExplorerConnections(); return session.id; }
+    followTreeConnection(session.id);
+    await openExplorer(session.id);
+    return session.id;
+  } catch (error) {
+    if (request !== state.explorerConnectionRequest) return null;
+    byId('explorer-status').textContent = '';
+    await showAlert(connectionErrorMessage(error, 'explorer.openDatabaseFailedHint'), t('explorer.openDatabaseFailed', { name: database }));
+    return null;
+  }
 }
 
 function renderQueryConnections() {
   const select = byId('query-connection');
-  const selected = select.value;
+  const selected = select.value || currentQueryTab()?.connectionId;
   select.replaceChildren();
   const placeholder = document.createElement('option');
   placeholder.value = '';
@@ -1357,38 +1882,89 @@ function metric(label, value) {
   card.append(caption, number); return card;
 }
 
+// Samples stay in memory per connection, so coming back to the screen keeps the last minutes.
+const dashboardSamples = new Map();
+let dashboardTimer = null;
+
+function dashboardCharts(id) {
+  const element = document.createElement('div');
+  element.className = 'chart-grid';
+  const number = new Intl.NumberFormat(t.locale, { maximumFractionDigits: 1 });
+  const shared = { format: (value) => number.format(value), locale: t.locale, labels: { start: t('dashboard.fiveMinutesAgo'), now: t('dashboard.now'), collecting: t('dashboard.collecting') } };
+  const transactions = lineChart({ ...shared, title: t('dashboard.transactionsPerSecond'), series: [{ key: 'commits', label: t('dashboard.commits') }, { key: 'rollbacks', label: t('dashboard.rollbacks') }] });
+  const connections = lineChart({ ...shared, title: t('dashboard.connectionsByState'), series: [{ key: 'active_conn', label: t('dashboard.connActive') }, { key: 'idle_conn', label: t('dashboard.connIdle') }, { key: 'idle_in_tx_conn', label: t('dashboard.connIdleInTransaction') }] });
+  const meter = usageMeter();
+  connections.element.append(meter.element);
+  element.append(transactions.element, connections.element);
+  return {
+    element,
+    update() {
+      const samples = dashboardSamples.get(id) || [];
+      const last = samples.at(-1);
+      transactions.update(transactionRates(samples));
+      connections.update(samples);
+      if (last) meter.update(last.server_conn, last.max_conn, t('dashboard.connectionLimit', { used: last.server_conn, limit: last.max_conn }));
+    },
+  };
+}
+
+function watchDashboard(id, charts) {
+  window.clearInterval(dashboardTimer);
+  const visible = () => state.view === 'dashboard' && charts.element.isConnected && !document.hidden;
+  let sampling = false;
+  const sample = async () => {
+    if (!charts.element.isConnected) { window.clearInterval(dashboardTimer); return; }
+    if (sampling || !visible()) return;
+    sampling = true;
+    try {
+      const activity = await invoke('dashboard_activity', { id });
+      dashboardSamples.set(id, addSample(dashboardSamples.get(id) || [], { ...activity, at: Date.now() }));
+    } catch { /* the line shows a gap; the next sample may work */ } finally { sampling = false; }
+    if (charts.element.isConnected) charts.update();
+  };
+  charts.update();
+  // Reloading the screen right after a sample would measure the pace over a too short interval.
+  if (Date.now() - ((dashboardSamples.get(id) || []).at(-1)?.at ?? 0) >= SAMPLE_MS / 2) void sample();
+  dashboardTimer = window.setInterval(sample, SAMPLE_MS);
+}
+
 async function loadDashboard(id) {
   const content = byId('dashboard-content'); content.replaceChildren();
   if (!id) { const empty = document.createElement('div'); empty.className = 'empty-state'; empty.textContent = t('admin.chooseAConnectedConnection'); content.append(empty); return; }
   const loading = document.createElement('div'); loading.className = 'empty-state'; loading.textContent = t('dashboard.loadingDashboard'); content.append(loading);
   try {
     const payload = await invoke('dashboard', { id });
+    if (byId('dashboard-connection').value !== id) return;
     const data = payload.dashboard; const stats = payload.stats;
     content.replaceChildren();
     const metrics = document.createElement('div'); metrics.className = 'metric-grid';
     for (const [label, key] of [['PostgreSQL', 'pg_version'], [t('dashboard.databaseSize'), 'db_size'], [t('dashboard.cacheHit'), 'cache_hit'], [t('dashboard.activeConnections'), 'active_conn'], [t('dashboard.transactions'), 'commits'], [t('dashboard.rollbacks'), 'rollbacks']]) metrics.append(metric(label, data[key]));
     content.append(metrics);
+    const charts = dashboardCharts(id);
+    content.append(charts.element);
     const info = document.createElement('div'); info.className = 'advanced-grid';
+    info.append(barChart({ title: t('dashboard.largestTables'), empty: t('dashboard.noTables'), rows: (data.top_tables || []).map((row) => ({ label: `${row.schema}.${row.table}`, value: row.raw_bytes, text: row.total_size })) }));
     info.append(dataPanel(t('connectionForm.database'), [[t('tableEditor.name'), data.db_name], [t('dashboard.encoding'), data.encoding], [t('dashboard.collation'), data.collation], [t('dashboard.uptime'), data.uptime]]));
-    info.append(dataPanel(t('dashboard.largestTables'), (data.top_tables || []).map((row) => [`${row.schema}.${row.table}`, row.total_size])));
     info.append(dataPanel(t('dashboard.statistics'), [[t('dashboard.size'), stats.db?.size], [t('dashboard.cacheHit'), stats.db?.cache_hit_pct], [t('dashboard.deadlocks'), data.deadlocks], [t('dashboard.tempFiles'), data.temp_files]]));
     content.append(info);
-  } catch (error) { content.replaceChildren(errorState(t('dashboard.dashboardUnavailable'), t('dashboard.checkPermissionsAndReconnect'))); }
+    watchDashboard(id, charts);
+  } catch (error) { if (byId('dashboard-connection').value === id) content.replaceChildren(errorState(t('dashboard.dashboardUnavailable'), t('dashboard.checkPermissionsAndReconnect'))); }
 }
 
-function dataPanel(title, rows) {
+function dataPanel(title, rows, { spread = '' } = {}) {
   const panel = document.createElement('div'); panel.className = 'data-panel'; const heading = document.createElement('h3'); heading.textContent = title; panel.append(heading);
-  for (const [label, value] of rows.slice(0, 12)) { const row = document.createElement('div'); row.className = 'data-row'; const key = document.createElement('span'); key.textContent = label; const val = document.createElement('strong'); val.textContent = value ?? '—'; row.append(key, val); panel.append(row); }
+  if (spread) panel.classList.add('item-panel', spread);
+  for (const [label, value] of rows) { const row = document.createElement('div'); row.className = 'data-row'; const key = document.createElement('span'); key.textContent = label; const val = document.createElement('strong'); val.textContent = value ?? '—'; row.append(key, val); panel.append(row); }
   return panel;
 }
 
 function indexPanel(id, schema, table, indexes) {
-  const panel = document.createElement('section'); panel.className = 'data-panel';
+  const panel = document.createElement('section'); panel.className = 'data-panel item-panel wide';
   const heading = document.createElement('h3'); heading.textContent = t('table.indexes'); panel.append(heading);
   if (!indexes.length) {
     const empty = document.createElement('div'); empty.className = 'empty-state compact'; empty.textContent = t('table.noIndexes'); panel.append(empty); return panel;
   }
-  for (const index of indexes.slice(0, 12)) {
+  for (const index of indexes) {
     const row = document.createElement('div'); row.className = 'data-row object-definition-row';
     const name = document.createElement('span'); name.textContent = index.name;
     const definition = document.createElement('strong'); definition.textContent = index.definition || '—'; definition.title = index.definition || '';
@@ -1408,12 +1984,48 @@ function indexPanel(id, schema, table, indexes) {
   return panel;
 }
 
-function codePanel(title, text) {
+function sqlPanel(id, name, sql) {
   const panel = document.createElement('section'); panel.className = 'data-panel code-panel';
-  const heading = document.createElement('h3'); heading.textContent = title;
-  const code = document.createElement('pre'); code.className = 'ddl-code'; code.textContent = text || '—';
-  panel.append(heading, code);
+  const heading = document.createElement('div'); heading.className = 'table-data-heading';
+  const title = document.createElement('h3'); title.textContent = 'SQL';
+  const actions = document.createElement('div'); actions.className = 'form-actions';
+  const copy = document.createElement('button'); copy.type = 'button'; copy.className = 'button small'; copy.textContent = t('results.copy');
+  copy.addEventListener('click', async () => {
+    try { await navigator.clipboard.writeText(sql); copy.textContent = t('table.sqlCopied'); }
+    catch { await showAlert(t('results.copyFailed'), t('results.copyUnavailable')); }
+  });
+  const open = document.createElement('button'); open.type = 'button'; open.className = 'button small'; open.textContent = t('table.openSqlInEditor');
+  open.addEventListener('click', () => openSqlInNewTab(sql, id, name));
+  const code = document.createElement('pre'); code.className = 'ddl-code'; code.textContent = sql || '—';
+  actions.append(copy, open); heading.append(title, actions); panel.append(heading, code);
   return panel;
+}
+
+// Kept while moving from one table to another.
+let detailSection = 'data';
+
+function showDetailSection(section) {
+  detailSection = section;
+  for (const button of document.querySelectorAll('[data-detail-section]')) {
+    const active = button.dataset.detailSection === section;
+    button.classList.toggle('active', active);
+    button.setAttribute('aria-selected', String(active));
+  }
+  for (const panel of document.querySelectorAll('[data-detail-panel]')) panel.hidden = panel.dataset.detailPanel !== section;
+}
+
+function detailSections(sections) {
+  const nav = document.createElement('div'); nav.className = 'result-sections'; nav.setAttribute('role', 'tablist'); nav.setAttribute('aria-label', t('table.sections'));
+  const panels = sections.map(([section, label, children]) => {
+    const button = document.createElement('button');
+    button.type = 'button'; button.className = 'result-section-tab'; button.setAttribute('role', 'tab'); button.dataset.detailSection = section; button.textContent = label;
+    button.addEventListener('click', () => showDetailSection(section));
+    nav.append(button);
+    const panel = document.createElement('div'); panel.className = 'detail-section'; panel.dataset.detailPanel = section;
+    panel.append(...children);
+    return panel;
+  });
+  return [nav, ...panels];
 }
 
 function labeledControl(labelText, control) {
@@ -1654,7 +2266,7 @@ async function openProgrammingFromExplorer(id, schema, object) {
   state.selectedConnectionId = id;
   state.selectedSchema = schema;
   byId('programming-connection').value = id; syncConnectionMarkers();
-  switchView('programming');
+  switchView('programming', id);
   await loadProgrammingSchemas(id);
   byId('programming-schema').value = schema;
   await loadProgrammingObjects(id, schema);
@@ -1672,7 +2284,7 @@ async function newProgrammingFromExplorer(kind) {
   state.selectedConnectionId = id;
   state.selectedSchema = schema;
   byId('programming-connection').value = id; syncConnectionMarkers();
-  switchView('programming');
+  switchView('programming', id);
   await loadProgrammingSchemas(id);
   byId('programming-schema').value = schema;
   await newProgrammingDefinition(kind);
@@ -2221,7 +2833,7 @@ async function loadProgrammingLocalFiles() {
     for (const file of files) {
       const row = document.createElement('div'); row.className = 'programming-local-file';
       const label = document.createElement('span'); label.textContent = file;
-      const open = document.createElement('button'); open.className = 'button small'; open.type = 'button'; open.innerHTML = '<span class="button-icon" aria-hidden="true">▣</span>Open';
+      const open = document.createElement('button'); open.className = 'button small'; open.type = 'button'; open.innerHTML = 'Open';
       open.addEventListener('click', () => void openProgrammingLocalFile(file));
       row.append(label, open); list.append(row);
     }
@@ -2339,6 +2951,7 @@ async function runProgrammingDefinition() {
     resultView.textContent = result.columns?.length
       ? [result.columns.join(' | '), ...(result.rows || []).map((row) => result.columns.map((column) => displayCell(row[column])).join(' | '))].join('\n')
       : t('programming.executionCompletedWithoutAResult');
+    summary.textContent = [summary.textContent, ...resultWarnings(result)].join(' · ');
     byId('programming-run-status').textContent = t('programming.completed');
     closeProgrammingRunDialog();
   } catch (error) {
@@ -2944,6 +3557,8 @@ function tableDataPanel(id, schema, table, { importable = false } = {}) {
   let offset = 0;
   let requestSequence = 0;
   let loading = false;
+  let sort = null;
+  let filters = [];
   const panel = document.createElement('section'); panel.className = 'data-panel table-data-panel';
   const heading = document.createElement('div'); heading.className = 'table-data-heading';
   const headingCopy = document.createElement('div');
@@ -2964,13 +3579,21 @@ function tableDataPanel(id, schema, table, { importable = false } = {}) {
   controls.append(insert, importButton, refresh, previous, next); heading.append(headingCopy, controls);
   const status = document.createElement('div'); status.className = 'form-status table-data-status'; status.setAttribute('role', 'status');
   const grid = document.createElement('div'); grid.className = 'table-data-grid';
-  panel.append(heading, status, grid);
+  const filterBar = document.createElement('form'); filterBar.className = 'table-filter-bar';
+  const filterColumn = document.createElement('select'); filterColumn.setAttribute('aria-label', t('table.filterColumn'));
+  const filterOperator = document.createElement('select'); filterOperator.setAttribute('aria-label', t('table.filterOperator'));
+  for (const operator of TABLE_FILTER_OPERATORS) filterOperator.append(new Option(t(`table.operator.${operator}`), operator));
+  const filterValue = document.createElement('input'); filterValue.autocomplete = 'off'; filterValue.placeholder = t('table.filterValue'); filterValue.setAttribute('aria-label', t('table.filterValue'));
+  const addFilter = document.createElement('button'); addFilter.className = 'button small'; addFilter.type = 'submit'; addFilter.textContent = t('table.filter');
+  const chips = document.createElement('div'); chips.className = 'table-filter-chips';
+  filterBar.append(filterColumn, filterOperator, filterValue, addFilter, chips);
+  panel.append(heading, filterBar, status, grid);
   let canPrevious = false;
   let canNext = false;
 
   const setLoading = (value) => {
     loading = value;
-    insert.disabled = value; refresh.disabled = value;
+    insert.disabled = value; refresh.disabled = value; addFilter.disabled = value;
     previous.disabled = value || !canPrevious; next.disabled = value || !canNext;
   };
   const rowKeys = (row, primaryKeys) => primaryKeys.map((column) => ({ column, value_json: row[column] }));
@@ -2979,16 +3602,51 @@ function tableDataPanel(id, schema, table, { importable = false } = {}) {
     catch { await showAlert(t('table.jsonRequired', { context }), t('table.invalidJson')); return undefined; }
   };
 
-  const loadPage = async () => {
-    if (loading) return;
+  const renderFilters = () => {
+    chips.replaceChildren(...filters.map((filter) => {
+      const chip = document.createElement('button'); chip.type = 'button'; chip.className = 'table-filter-chip';
+      const label = tableFilterLabel(filter, t(`table.operator.${filter.operator}`));
+      chip.textContent = `${label} ×`; chip.title = t('table.removeFilter', { filter: label }); chip.setAttribute('aria-label', chip.title);
+      chip.addEventListener('click', () => void changeView({ filters: filters.filter((item) => item !== filter) }));
+      return chip;
+    }));
+  };
+  // Goes back to the first page. When the server refuses the change, the previous view stays.
+  const changeView = async (change) => {
+    if (loading) return false;
+    const before = { sort, filters, offset };
+    ({ sort, filters } = { sort, filters, ...change });
+    offset = 0;
+    const accepted = await loadPage(before);
+    renderFilters();
+    return accepted;
+  };
+  const headerCell = (column, type, isKey) => {
+    const cell = document.createElement('th'); cell.scope = 'col';
+    const direction = sort?.column === column ? (sort.descending ? 'descending' : 'ascending') : 'none';
+    cell.setAttribute('aria-sort', direction);
+    if (NUMERIC_TYPE.test(type || '')) cell.dataset.numeric = '';
+    const button = document.createElement('button'); button.type = 'button'; button.className = 'table-sort-button'; button.title = t('table.sortBy', { column });
+    const name = document.createElement('span'); name.textContent = `${column}${{ ascending: ' ▲', descending: ' ▼', none: '' }[direction]}`;
+    const detail = document.createElement('small'); detail.textContent = `${isKey ? '[PK] ' : ''}${type || ''}`;
+    button.append(name, detail);
+    button.addEventListener('click', () => void changeView({ sort: nextTableSort(sort, column) }));
+    cell.append(button);
+    return cell;
+  };
+
+  // `before` is the view to go back to when a new sort or filter is refused.
+  const loadPage = async (before = null) => {
+    if (loading) return false;
     const request = ++requestSequence;
     setLoading(true); status.textContent = t('table.loadingRows'); status.className = 'form-status table-data-status';
     try {
-      const result = await invoke('browse_table_data', { id, schema, table, offset, limit: pageSize });
-      if (request !== requestSequence || !panel.isConnected) return;
+      const result = await invoke('browse_table_data', { id, schema, table, offset, limit: pageSize, sort, filters });
+      if (request !== requestSequence || !panel.isConnected) return false;
       const columns = result.columns || [];
       const rows = result.rows || [];
       const primaryKeys = result.primary_key_columns || [];
+      if (filterColumn.options.length !== columns.length) filterColumn.replaceChildren(...columns.map((column) => new Option(column, column)));
       const editable = primaryKeys.length > 0 && !readOnly;
       const first = result.total ? offset + 1 : 0;
       const last = Math.min(offset + rows.length, result.total);
@@ -2997,10 +3655,10 @@ function tableDataPanel(id, schema, table, { importable = false } = {}) {
       canNext = offset + rows.length < result.total;
       status.textContent = '';
       grid.replaceChildren();
-      if (!rows.length) { grid.append(errorState(t('table.noRows'), t('table.insertARowOrRefresh'))); return; }
+      if (!rows.length) { grid.append(filters.length ? errorState(t('table.noMatches'), t('table.noMatchesHint')) : errorState(t('table.noRows'), t('table.insertARowOrRefresh'))); return true; }
       const tableElement = document.createElement('table');
       const head = document.createElement('thead'); const header = document.createElement('tr');
-      for (const column of columns) { const cell = document.createElement('th'); cell.scope = 'col'; cell.textContent = column; header.append(cell); }
+      for (const [index, column] of columns.entries()) header.append(headerCell(column, result.column_types?.[index], primaryKeys.includes(column)));
       if (editable) { const actions = document.createElement('th'); actions.scope = 'col'; actions.textContent = t('table.actions'); header.append(actions); }
       head.append(header); tableElement.append(head);
       const body = document.createElement('tbody');
@@ -3008,6 +3666,7 @@ function tableDataPanel(id, schema, table, { importable = false } = {}) {
         const tr = document.createElement('tr');
         for (const column of columns) {
           const td = document.createElement('td');
+          if (NUMERIC_TYPE.test(result.column_types?.[columns.indexOf(column)] || '')) td.dataset.numeric = '';
           if (editable) {
             td.className = 'editable-table-cell';
             const edit = document.createElement('button'); edit.className = 'table-cell-button'; edit.type = 'button'; edit.textContent = formatTableCell(row[column]); edit.title = t('table.editNamed', { name: column });
@@ -3050,11 +3709,18 @@ function tableDataPanel(id, schema, table, { importable = false } = {}) {
         body.append(tr);
       }
       tableElement.append(body); grid.append(tableElement);
+      return true;
     } catch (error) {
-      if (request !== requestSequence || !panel.isConnected) return;
+      if (request !== requestSequence || !panel.isConnected) return false;
+      if (before && error?.key?.startsWith('validation.')) {
+        ({ sort, filters, offset } = before);
+        status.textContent = errorMessage(error, t); status.className = 'form-status table-data-status error';
+        return false;
+      }
       summary.textContent = t('table.rowsUnavailable');
       grid.replaceChildren(errorState(t('table.couldNotLoadTableData'), t('table.checkTablePermissionsAndRefresh')));
       status.textContent = errorMessage(error, t, 'table.couldNotLoadTableData'); status.className = 'form-status table-data-status error';
+      return false;
     } finally {
       if (request === requestSequence) setLoading(false);
     }
@@ -3074,6 +3740,15 @@ function tableDataPanel(id, schema, table, { importable = false } = {}) {
       status.textContent = errorMessage(error, t, 'table.couldNotInsertTheRow'); status.className = 'form-status table-data-status error'; setLoading(false);
     }
   });
+  const syncFilterValue = () => { filterValue.disabled = !tableFilterNeedsValue(filterOperator.value); };
+  filterOperator.addEventListener('change', syncFilterValue);
+  filterBar.addEventListener('submit', async (event) => {
+    event.preventDefault();
+    if (!filterColumn.value) return;
+    const operator = filterOperator.value;
+    const filter = { column: filterColumn.value, operator, value: tableFilterNeedsValue(operator) ? filterValue.value : '' };
+    if (await changeView({ filters: [...filters, filter] })) filterValue.value = '';
+  });
   refresh.addEventListener('click', () => void loadPage());
   previous.addEventListener('click', () => { offset = Math.max(0, offset - pageSize); void loadPage(); });
   next.addEventListener('click', () => { offset += pageSize; void loadPage(); });
@@ -3082,7 +3757,7 @@ function tableDataPanel(id, schema, table, { importable = false } = {}) {
 }
 
 function foreignKeyMapPanel(id, rows) {
-  const panel = document.createElement('section'); panel.className = 'data-panel fk-map-panel';
+  const panel = document.createElement('section'); panel.className = 'data-panel item-panel wide fk-map-panel';
   const heading = document.createElement('h3'); heading.textContent = t('table.foreignKeys'); panel.append(heading);
   if (!rows.length) { panel.append(errorState(t('table.noForeignKeys'), t('table.noIncomingOrOutgoingRelationships'))); return panel; }
   for (const row of rows) {
@@ -3237,7 +3912,19 @@ function renderActivityPanel(id, rows) {
       try { await invoke('cancel_activity', { id, pid: activity.pid }); await loadAdmin(id); }
       catch (error) { await showAlert(errorMessage(error, t, 'activity.couldNotCancelTheQuery'), t('activity.queryNotCancelled')); }
     });
-    row.append(detail, cancel); panel.append(row);
+    const terminate = document.createElement('button'); terminate.className = 'button small danger'; terminate.type = 'button'; terminate.textContent = t('activity.terminate');
+    const refused = isReadOnly(id) || !activity.backend_start;
+    terminate.disabled = refused; terminate.title = t(isReadOnly(id) ? 'error.connection_read_only' : 'activity.terminateHint');
+    terminate.addEventListener('click', async () => {
+      const session = { pid: activity.pid, user: activity.usename || t('activity.unknownUser'), app: activity.application_name || '—' };
+      if (!await showConfirm(t('activity.terminateConfirm', session), t('activity.terminateTitle'), true, t('activity.terminate'))) return;
+      try { await invoke('terminate_session', { id, pid: activity.pid, backendStart: activity.backend_start }); }
+      catch (error) { await showAlert(errorMessage(error, t, 'activity.terminateFailed'), t('activity.terminateFailed')); }
+      await loadAdmin(id);
+      showAdminPanel('activity');
+    });
+    const actions = document.createElement('div'); actions.className = 'form-actions'; actions.append(cancel, terminate);
+    row.append(detail, actions); panel.append(row);
   }
   return panel;
 }
@@ -3650,47 +4337,56 @@ async function loadAdmin(id) {
   if (replicationResult.status === 'fulfilled') scheduleReplicationRefresh(id); else stopReplicationRefresh();
 }
 
-let explorerReturnState = null;
 
-function rememberExplorerState() {
-  if (byId('view-explorer').hidden) return;
-  const workspace = document.querySelector('.workspace-content');
-  explorerReturnState = {
-    focus: document.activeElement instanceof HTMLElement ? document.activeElement : null,
-    scrollTop: workspace?.scrollTop || 0,
-  };
+// Table shown beside the tree, as `{ id, schema, table }`.
+let explorerDetail = null;
+let explorerDetailRequest = 0;
+
+function clearExplorerDetail(title, hint) {
+  ++explorerDetailRequest;
+  explorerDetail = null;
+  byId('detail-panel').hidden = true;
+  byId('detail-empty').hidden = false;
+  byId('detail-empty').replaceChildren(...errorState(title, hint).childNodes);
+  markExplorerDetail();
 }
 
-function restoreExplorerState() {
-  byId('explorer-filter').value = state.explorerFilter;
-  filterExplorerTree();
-  const workspace = document.querySelector('.workspace-content');
-  if (workspace && explorerReturnState) workspace.scrollTop = explorerReturnState.scrollTop;
-  const focus = explorerReturnState?.focus;
-  if (focus?.isConnected && !focus.hidden) focus.focus();
-  else byId('explorer-filter').focus();
-}
-
-function returnToExplorer() {
-  switchView('explorer');
-  restoreExplorerState();
+function markExplorerDetail() {
+  for (const item of byId('explorer-tree').querySelectorAll('.tree-item[data-table]')) {
+    const shown = Boolean(explorerDetail) && item.dataset.table === explorerDetail.table && item.dataset.schema === explorerDetail.schema
+      && item.closest('.explorer-schemas')?.dataset.session === explorerDetail.id;
+    item.classList.toggle('selected', shown);
+    if (shown) item.setAttribute('aria-current', 'true'); else item.removeAttribute('aria-current');
+  }
 }
 
 async function openTable(id, schema, table, kind = 'table') {
-  rememberExplorerState();
-  switchView('table-detail'); byId('detail-title').textContent = table; byId('detail-title').append(...connectionBadges(connectionById(id))); byId('detail-eyebrow').textContent = `${schema.toUpperCase()} · ${kind === 'view' ? t('table.viewDetailEyebrow') : t('table.tableDetailEyebrow')}`; byId('detail-summary').textContent = t('erd.loading');
+  const request = ++explorerDetailRequest;
+  explorerDetail = { id, schema, table };
+  rememberObjectTab(id, schema, table, kind);
+  switchView('explorer');
+  markExplorerDetail();
+  byId('detail-empty').hidden = true; byId('detail-panel').hidden = false; byId('explorer-detail').scrollTop = 0;
+  byId('detail-title').textContent = table; byId('detail-title').append(...connectionBadges(connectionById(id))); byId('detail-eyebrow').textContent = `${schema} · ${kind === 'view' ? t('table.viewDetailEyebrow') : t('table.tableDetailEyebrow')}`; byId('detail-summary').textContent = t('erd.loading');
   const content = byId('detail-content'); content.replaceChildren(errorState(t('table.loadingTableDetail'), ''));
   try {
-    const payload = await invoke('table_detail', { id, schema, table }); const detail = payload.detail; content.replaceChildren(); byId('detail-summary').textContent = t('table.estimatedRows', { count: detail.row_estimate ?? 0 });
-    if (kind === 'table' && !isReadOnly(id)) content.append(tableMaintenancePanel(id, schema, table, detail));
-    content.append(tableDataPanel(id, schema, table, { importable: kind === 'table' }));
-    content.append(dataPanel(t('table.columns'), (detail.columns || []).map((row) => [row.name, `${row.full_type || row.data_type}${row.is_nullable ? '' : ' · NOT NULL'}${row.is_primary_key ? ' · PK' : ''}`])));
-    content.append(dataPanel(t('table.constraints'), (detail.constraints || []).map((row) => [row.name, `${row.type}: ${row.definition}`])));
-    if (kind === 'table') content.append(indexPanel(id, schema, table, detail.indexes || []));
-    content.append(foreignKeyMapPanel(id, detail.fk_map || []));
-    content.append(dataPanel(t('table.columnStatistics'), (payload.column_stats || []).map((row) => [row.column, `${row.null_frac == null ? '—' : t('table.nullFraction', { percent: (row.null_frac * 100).toFixed(1) })} · ${row.n_distinct == null ? '—' : t('table.distinctValues', { count: row.n_distinct })}`])));
-    content.append(codePanel('DDL', payload.ddl));
-  } catch (error) { content.replaceChildren(errorState(t('table.tableDetailUnavailable'), t('table.theObjectMayHaveBeen'))); }
+    const payload = await invoke('table_detail', { id, schema, table });
+    if (request !== explorerDetailRequest) return;
+    const detail = payload.detail; content.replaceChildren(); byId('detail-summary').textContent = t('table.estimatedRows', { count: detail.row_estimate ?? 0 });
+    const structure = [];
+    if (kind === 'table' && !isReadOnly(id)) structure.push(tableMaintenancePanel(id, schema, table, detail));
+    structure.push(dataPanel(t('table.columns'), (detail.columns || []).map((row) => [row.name, `${row.full_type || row.data_type}${row.is_nullable ? '' : ' · NOT NULL'}${row.is_primary_key ? ' · PK' : ''}`]), { spread: 'narrow' }));
+    structure.push(dataPanel(t('table.constraints'), (detail.constraints || []).map((row) => [row.name, row.definition || row.type]), { spread: 'wide' }));
+    if (kind === 'table') structure.push(indexPanel(id, schema, table, detail.indexes || []));
+    structure.push(foreignKeyMapPanel(id, detail.fk_map || []));
+    structure.push(dataPanel(t('table.columnStatistics'), (payload.column_stats || []).map((row) => [row.column, `${row.null_frac == null ? '—' : t('table.nullFraction', { percent: (row.null_frac * 100).toFixed(1) })} · ${row.n_distinct == null ? '—' : t('table.distinctValues', { count: row.n_distinct })}`]), { spread: 'narrow' }));
+    content.append(...detailSections([
+      ['data', t('table.sectionData'), [tableDataPanel(id, schema, table, { importable: kind === 'table' })]],
+      ['structure', t('table.sectionStructure'), structure],
+      ['sql', 'SQL', [sqlPanel(id, table, payload.ddl)]],
+    ]));
+    showDetailSection(detailSection);
+  } catch (error) { if (request === explorerDetailRequest) content.replaceChildren(errorState(t('table.tableDetailUnavailable'), t('table.theObjectMayHaveBeen'))); }
 }
 
 async function openErd() {
@@ -3781,9 +4477,10 @@ const RESULT_OVERSCAN = 10;
 const RESULT_DEFAULT_COLUMN_WIDTH = 180;
 let resultVirtualCleanup = null;
 
-function buildResultHeader(column, index, columnElement) {
+function buildResultHeader(column, index, columnElement, type = '') {
   const cell = document.createElement('th');
   cell.className = 'result-column-header';
+  cell.classList.toggle('numeric', NUMERIC_TYPE.test(type));
   const label = document.createElement('span');
   label.textContent = column;
   const resizer = document.createElement('span');
@@ -3829,21 +4526,32 @@ function buildResultHeader(column, index, columnElement) {
   });
   setWidth(RESULT_DEFAULT_COLUMN_WIDTH);
   cell.dataset.columnIndex = String(index);
-  cell.append(label, resizer);
+  cell.append(label);
+  if (type) {
+    const kind = document.createElement('small');
+    kind.className = 'result-column-type';
+    kind.textContent = type;
+    kind.title = type;
+    cell.append(kind);
+  }
+  cell.append(resizer);
   return cell;
 }
+
+const NUMERIC_TYPE = /^(?:smallint|integer|bigint|numeric|real|double precision|int[248]|float[48]|money|oid)\b/;
 
 function buildResultRow(result, rowIndex) {
   const row = result.rows[rowIndex];
   const tr = document.createElement('tr');
   tr.dataset.rowIndex = String(rowIndex);
   if (rowIndex % 2 === 1) tr.classList.add('result-row-alt');
-  for (const column of result.columns) {
+  for (const [index, column] of result.columns.entries()) {
     const cell = document.createElement('td');
     const current = row[column];
     if (current === null || current === undefined) { cell.textContent = 'NULL'; cell.className = 'null'; }
     else if (typeof current === 'object') cell.textContent = JSON.stringify(current);
     else cell.textContent = String(current);
+    if (NUMERIC_TYPE.test(result.column_types?.[index] || '')) cell.classList.add('numeric');
     tr.append(cell);
   }
   const actionCell = document.createElement('td');
@@ -3901,8 +4609,97 @@ function renderVirtualizedRows(tbody, result, columnCount) {
     frame = requestAnimationFrame(() => { frame = null; update(); });
   };
   grid.addEventListener('scroll', onScroll);
+  const resized = new ResizeObserver(onScroll);
+  resized.observe(grid);
   update();
-  return () => grid.removeEventListener('scroll', onScroll);
+  return () => { grid.removeEventListener('scroll', onScroll); resized.disconnect(); };
+}
+
+function resultWarnings(result) {
+  const warnings = [];
+  const shown = result.rows?.length || 0;
+  if (result.total_rows > shown) warnings.push(t('results.truncated', { shown, total: result.total_rows }));
+  if (result.rolled_back) warnings.push(t('query.transactionRolledBack'));
+  return warnings;
+}
+
+function showResultSection(section) {
+  for (const button of document.querySelectorAll('[data-result-section]')) {
+    const active = button.dataset.resultSection === section;
+    button.classList.toggle('active', active);
+    button.setAttribute('aria-selected', String(active));
+  }
+  byId('result-grid').hidden = section !== 'data';
+  byId('result-plan').hidden = section !== 'plan';
+  byId('result-notices').hidden = section !== 'notices';
+}
+
+// The tab opens by itself only when the messages are all there is to see.
+function renderNotices(result) {
+  const notices = result?.notices || [];
+  byId('result-notices-tab').textContent = notices.length ? t('results.noticesCount', { count: notices.length }) : t('results.notices');
+  const list = byId('result-notices');
+  list.replaceChildren();
+  if (!notices.length) {
+    const empty = document.createElement('div');
+    empty.className = 'empty-state';
+    empty.textContent = t('results.noNotices');
+    list.append(empty);
+  }
+  for (const notice of notices) {
+    const item = document.createElement('article');
+    item.className = 'result-notice';
+    const severity = document.createElement('strong');
+    severity.textContent = notice.severity;
+    const message = document.createElement('span');
+    message.textContent = [notice.message, notice.detail, notice.hint].filter(Boolean).join('\n');
+    item.append(severity, message);
+    list.append(item);
+  }
+  showResultSection(notices.length && !result.columns.length ? 'notices' : 'data');
+}
+
+function renderPlan(result) {
+  const steps = result ? explainTree(result.rows[0]?.['QUERY PLAN']) : null;
+  byId('result-plan-tab').hidden = !steps;
+  const list = byId('result-plan');
+  list.replaceChildren();
+  if (!steps) return;
+  const note = document.createElement('p');
+  note.className = 'plan-note';
+  note.textContent = t('plan.note');
+  const tree = document.createElement('ol');
+  tree.className = 'plan-tree';
+  for (const step of steps) {
+    const item = document.createElement('li');
+    item.className = 'plan-step';
+    item.dataset.weight = step.weight;
+    item.style.marginInlineStart = `${Math.min(step.depth, 12) * 22}px`;
+    item.setAttribute('aria-label', t('plan.level', { level: step.depth + 1, name: [step.name, step.target].filter(Boolean).join(' ') }));
+    const heading = document.createElement('div');
+    const name = document.createElement('strong');
+    name.textContent = step.name;
+    const target = document.createElement('span');
+    target.textContent = [step.target, step.role].filter(Boolean).join(' · ');
+    const share = document.createElement('span');
+    share.className = 'plan-share';
+    const percent = new Intl.NumberFormat(t.locale, { style: 'percent', maximumFractionDigits: 0 }).format(step.share);
+    share.textContent = step.weight === 'expensive' ? t('plan.expensive', { percent }) : percent;
+    heading.append(name, target, share);
+    const figures = document.createElement('small');
+    const number = new Intl.NumberFormat(t.locale, { maximumFractionDigits: 1 });
+    figures.textContent = t('plan.figures', { rows: number.format(step.rows), cost: number.format(step.cost) });
+    item.append(heading, figures);
+    for (const condition of step.conditions) {
+      const line = document.createElement('small');
+      line.className = 'plan-condition';
+      line.textContent = `${condition.label}: ${condition.text}`;
+      item.append(line);
+    }
+    tree.append(item);
+  }
+  list.append(note, tree);
+  showResultSection('plan');
 }
 
 function renderResult(result) {
@@ -3914,6 +4711,8 @@ function renderResult(result) {
   byId('export-csv').disabled = !result;
   byId('export-json').disabled = !result;
   byId('copy-result').disabled = !result;
+  renderNotices(result);
+  renderPlan(null);
   if (!result) {
     byId('result-summary').textContent = t('results.none');
     delete byId('result-summary').dataset.rows;
@@ -3941,7 +4740,7 @@ function renderResult(result) {
   for (const [index, column] of result.columns.entries()) {
     const columnElement = document.createElement('col');
     columnGroup.append(columnElement);
-    headerRow.append(buildResultHeader(column, index, columnElement));
+    headerRow.append(buildResultHeader(column, index, columnElement, result.column_types?.[index]));
   }
   const actionColumn = document.createElement('col');
   actionColumn.className = 'result-action-column';
@@ -3960,8 +4759,7 @@ async function runQuery(mode = 'query') {
   const script = mode === 'script';
   const explain = mode === 'explain';
   const id = byId('query-connection').value;
-  const sql = script ? byId('sql-editor').value : selectedQueryText();
-  const selectionActive = !script && byId('sql-editor').selectionStart !== byId('sql-editor').selectionEnd;
+  const { sql, source } = script ? { sql: byId('sql-editor').value, source: 'editor' } : sqlToRun();
   if (!id) { byId('query-status').textContent = t('common.selectConnected'); return; }
   if (!sql.trim()) { byId('query-status').textContent = t('query.empty'); return; }
   saveCurrentQueryTab();
@@ -3972,7 +4770,7 @@ async function runQuery(mode = 'query') {
   byId('run-script').disabled = true;
   byId('explain-query').disabled = true;
   byId('cancel-query').hidden = false;
-  byId('query-status').textContent = explain ? t('query.planning') : script ? t('query.runningScript') : selectionActive ? t('query.runningSelection') : t('query.running');
+  byId('query-status').textContent = explain ? t('query.planning') : script ? t('query.runningScript') : t({ selection: 'query.runningSelection', statement: 'query.runningStatement', editor: 'query.running' }[source]);
   byId('result-error').textContent = '';
   const operationKind = explain ? 'explain' : script ? 'script' : 'query';
   const startedAt = performance.now();
@@ -3980,6 +4778,8 @@ async function runQuery(mode = 'query') {
     const command = explain ? 'execute_explain' : script ? 'execute_script' : 'execute_query';
     const result = await invoke(command, { id, sql, operationId: state.currentQueryOperationId });
     renderResult(result);
+    if (explain) renderPlan(result);
+    byId('result-error').textContent = resultWarnings(result).join(' ');
     byId('query-status').textContent = explain ? t('query.planReady') : t('query.completed');
     reportOperationFinished(operationKind, 'succeeded', startedAt);
   } catch (error) {
@@ -4209,28 +5009,20 @@ async function openSchemaDiffInEditor() {
 function filterExplorerTree() {
   const query = state.explorerFilter.trim().toLowerCase();
   for (const group of byId('explorer-tree').querySelectorAll('.tree-group')) {
-    const schemaButton = group.querySelector('.tree-item');
-    const children = group.querySelector('.tree-children');
-    const tableItems = children ? children.querySelectorAll('.tree-item') : [];
-    const schemaMatches = schemaButton?.textContent.toLowerCase().includes(query);
-    let tableMatches = false;
-    for (const item of tableItems) {
-      const matches = !query || item.textContent.toLowerCase().includes(query);
-      const row = item.closest('.tree-object-row, .tree-table-row');
-      if (row) row.hidden = !matches; else item.hidden = !matches;
-      tableMatches ||= matches;
+    const schemaMatches = group.dataset.label.toLowerCase().includes(query);
+    let itemMatches = false;
+    for (const row of group.querySelectorAll('.tree-object-row')) {
+      row.hidden = Boolean(query) && !row.textContent.toLowerCase().includes(query);
+      itemMatches ||= !row.hidden;
     }
-    for (const folder of children?.querySelectorAll('.tree-folder') || []) {
-      const hasMatch = [...folder.querySelectorAll('.tree-item')].some((item) => !item.closest('.tree-object-row')?.hidden);
+    for (const folder of group.querySelectorAll('.tree-folder')) {
+      const hasMatch = [...folder.querySelectorAll('.tree-object-row')].some((row) => !row.hidden);
       folder.hidden = Boolean(query) && !hasMatch;
-      if (query && hasMatch) {
-        folder.querySelector('.tree-folder-children').hidden = false;
-        folder.querySelector('.tree-folder-toggle').setAttribute('aria-expanded', 'true');
-        folder.querySelector('.tree-folder-marker').textContent = '▾';
-      }
+      // A match opens the folder; clearing the filter gives back what the user had chosen.
+      showExplorerFolder(folder, query ? hasMatch : folder.dataset.open === 'true');
     }
-    const loadFailed = group.dataset.loadState === 'error';
-    group.hidden = Boolean(query) && !schemaMatches && !tableMatches && !loadFailed;
+    if (query && itemMatches && group.dataset.loadState === 'loaded') setExplorerGroup(group, true);
+    group.hidden = Boolean(query) && !schemaMatches && !itemMatches && group.dataset.loadState !== 'error';
   }
 }
 
@@ -4246,65 +5038,161 @@ function formatEstimatedRows(value) {
   return t('explorer.estimatedRows', { rows: new Intl.NumberFormat(t.locale, { notation: 'compact', maximumFractionDigits: 1 }).format(Math.max(0, Number(value) || 0)) });
 }
 
-function explorerSection(children, label) {
-  const heading = document.createElement('div');
-  heading.className = 'tree-section-label';
-  heading.textContent = label;
-  children.append(heading);
+// Schema and extension headers share one shape: a button followed by its children.
+function explorerGroup(tree, label, toggle) {
+  const group = document.createElement('div');
+  group.className = 'tree-group';
+  group.dataset.label = label;
+  group.dataset.loadState = 'idle';
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.className = 'tree-item';
+  const children = document.createElement('div');
+  children.className = 'tree-children';
+  group.append(button, children);
+  button.addEventListener('click', () => toggle(group));
+  explorerRows.set(button, { toggle: () => toggle(group) });
+  setExplorerGroup(group, false);
+  tree.append(group);
+  return group;
 }
 
-function explorerFolder(children, label) {
+function setExplorerGroup(group, open, glyph = open ? '▾' : '▸', suffix = '') {
+  const [button, children] = group.children;
+  button.textContent = `${glyph} ${group.dataset.label}${suffix}`;
+  button.setAttribute('aria-expanded', String(open));
+  children.hidden = !open;
+}
+
+function explorerFolder(children, label, open) {
   const folder = document.createElement('section'); folder.className = 'tree-folder';
-  const toggle = document.createElement('button'); toggle.type = 'button'; toggle.className = 'tree-folder-toggle'; toggle.setAttribute('aria-expanded', 'true');
+  folder.dataset.open = String(open);
+  const toggle = document.createElement('button'); toggle.type = 'button'; toggle.className = 'tree-folder-toggle';
   const labelNode = document.createElement('span'); labelNode.textContent = label;
-  const marker = document.createElement('span'); marker.className = 'tree-folder-marker'; marker.textContent = '▾';
-  toggle.append(marker, labelNode);
+  toggle.append(treeMarker(open), labelNode);
   const content = document.createElement('div'); content.className = 'tree-folder-children';
-  toggle.addEventListener('click', () => {
-    content.hidden = !content.hidden;
-    toggle.setAttribute('aria-expanded', String(!content.hidden));
-    marker.textContent = content.hidden ? '▸' : '▾';
-  });
-  folder.append(toggle, content); children.append(folder); return content;
+  const setOpen = (value) => { folder.dataset.open = String(value); showExplorerFolder(folder, value); };
+  toggle.addEventListener('click', () => setOpen(content.hidden));
+  explorerRows.set(toggle, { toggle: setOpen });
+  folder.append(toggle, content); children.append(folder);
+  showExplorerFolder(folder, open);
+  return content;
 }
 
-function appendSchemaObjectRow(parent, id, schemaName, object) {
-  const icons = { function: 'ƒ', procedure: '⚙', sequence: '↗', trigger: '⚡' };
-  const item = document.createElement('button'); item.type = 'button'; item.className = 'tree-item schema-object';
-  const name = document.createElement('span'); name.className = 'tree-item-label'; name.textContent = `${icons[object.kind]} ${object.name}`;
-  const detail = document.createElement('small'); detail.textContent = object.detail || object.kind;
-  item.append(name, detail); item.addEventListener('click', () => openSchemaObject(id, schemaName, object));
-  const row = document.createElement('div'); row.className = 'tree-object-row';
-  if (object.kind === 'sequence') {
-    const next = document.createElement('button'); next.className = 'button small tree-object-action'; next.type = 'button'; next.textContent = t('explorer.sequenceNext');
-    next.addEventListener('click', () => void advanceSequence(id, schemaName, object.name));
-    const reset = document.createElement('button'); reset.className = 'button small danger tree-object-action'; reset.type = 'button'; reset.textContent = t('explorer.sequenceReset');
-    reset.addEventListener('click', () => void resetSequence(id, schemaName, object.name));
-    const edit = document.createElement('button'); edit.className = 'button small tree-object-action'; edit.type = 'button'; edit.textContent = t('common.edit');
-    edit.addEventListener('click', () => editSequenceDefinition(id, schemaName, object));
-    row.append(item, next, reset, edit);
-  } else {
-    const edit = document.createElement('button'); edit.className = 'button small tree-object-action'; edit.type = 'button'; edit.textContent = t('common.edit');
-    edit.addEventListener('click', () => {
-      if (object.kind === 'trigger') void openProgrammingFromExplorer(id, schemaName, object);
-      else void openProgrammingFromExplorer(id, schemaName, object);
-    });
-    row.append(item, edit);
-    if (['function', 'procedure', 'trigger'].includes(object.kind)) {
-      const del = document.createElement('button'); del.className = 'button small danger tree-object-action'; del.type = 'button'; del.textContent = t('common.delete');
-      del.disabled = Boolean(object.is_extension);
-      del.title = object.is_extension ? t('explorer.extensionObject') : t(`explorer.deleteKind.${object.kind}`);
-      del.addEventListener('click', () => void deleteSchemaProgrammingObject(id, schemaName, object, () => row.remove()));
-      row.append(del);
-    }
+function showExplorerFolder(folder, open) {
+  const [toggle, content] = folder.children;
+  content.hidden = !open;
+  toggle.setAttribute('aria-expanded', String(open));
+  toggle.firstElementChild.textContent = open ? '▾' : '▸';
+}
+
+const EXPLORER_ICONS = { table: '▦', view: '◇', function: 'ƒ', procedure: '⚙', sequence: '↗', trigger: '⚡' };
+
+// A text field receives dropped text by itself, at the point where it is dropped.
+function makeNameDraggable(item, name) {
+  item.draggable = true;
+  item.addEventListener('dragstart', (event) => {
+    event.dataTransfer.setData('text/plain', name());
+    event.dataTransfer.effectAllowed = 'copy';
+  });
+}
+
+let dragOpenTimer = null;
+
+// The editor is another screen: holding the dragged name over its menu item opens it.
+function setupNameDragging() {
+  const target = document.querySelector('.nav-item[data-view="query"]');
+  const cancel = () => { clearTimeout(dragOpenTimer); dragOpenTimer = null; target.classList.remove('drag-target'); };
+  const holdsText = (event) => [...event.dataTransfer.types].includes('text/plain');
+  target.addEventListener('dragenter', (event) => {
+    if (!holdsText(event) || dragOpenTimer) return;
+    target.classList.add('drag-target');
+    dragOpenTimer = setTimeout(() => { cancel(); switchView('query'); showQueryWorkspaceSection('editor'); }, 400);
+  });
+  target.addEventListener('dragover', (event) => { if (holdsText(event)) event.preventDefault(); });
+  target.addEventListener('dragleave', (event) => { if (!target.contains(event.relatedTarget)) cancel(); });
+  target.addEventListener('drop', (event) => { event.preventDefault(); cancel(); });
+  document.addEventListener('dragend', cancel);
+  // A file dropped on the window would replace the application.
+  for (const type of ['dragover', 'drop']) {
+    document.addEventListener(type, (event) => { if ([...event.dataTransfer.types].includes('Files')) event.preventDefault(); });
   }
+}
+
+function appendExplorerObject(parent, id, schemaName, object) {
+  const isTable = ['table', 'view'].includes(object.kind);
+  const item = document.createElement('button'); item.type = 'button'; item.className = 'tree-item schema-object';
+  const name = document.createElement('span'); name.className = 'tree-item-label'; name.textContent = `${EXPLORER_ICONS[object.kind]} ${object.name}`; name.title = object.name;
+  const detail = document.createElement('small'); detail.textContent = isTable ? formatEstimatedRows(object.estimated_rows) : object.detail || object.kind;
+  item.append(name, detail);
+  if (isTable) { item.dataset.schema = schemaName; item.dataset.table = object.name; }
+  makeNameDraggable(item, () => (object.kind === 'trigger' ? sqlName(object.name) : qualifiedName(schemaName, object.name)));
+  const row = document.createElement('div'); row.className = 'tree-object-row';
+  const open = () => {
+    selectExplorerSchema(id, schemaName);
+    if (isTable) void openTable(id, schemaName, object.name, object.kind); else openSchemaObject(id, schemaName, object);
+  };
+  item.addEventListener('click', open);
+  row.append(item);
+  const run = {
+    viewData: open, viewTable: open, openSql: open,
+    selectSql: () => openSqlInNewTab(tableSelectSql(schemaName, object.name), id, object.name),
+    copyName: () => copyObjectName(qualifiedName(schemaName, object.name)),
+    import: () => openTableImportDialog(id, schemaName, object.name, () => openTable(id, schemaName, object.name)),
+    editStructure: () => editExplorerTable(id, schemaName, object, (newName) => {
+      object.name = newName; name.textContent = `${EXPLORER_ICONS.table} ${newName}`; name.title = newName; item.dataset.table = newName;
+    }),
+    maintenance: async () => { selectExplorerSchema(id, schemaName); await openTable(id, schemaName, object.name); showDetailSection('structure'); byId('detail-content').querySelector('.maintenance-panel button')?.focus(); },
+    editDefinition: () => {
+      if (object.kind === 'view') return editViewDefinition(id, schemaName, object.name);
+      if (object.kind === 'sequence') return editSequenceDefinition(id, schemaName, object);
+      return openProgrammingFromExplorer(id, schemaName, object);
+    },
+    sequenceNext: () => advanceSequence(id, schemaName, object.name),
+    sequenceReset: () => resetSequence(id, schemaName, object.name),
+    delete: () => deleteSchemaProgrammingObject(id, schemaName, object, () => removeExplorerRow(row)),
+  };
+  addExplorerMenu(row, item, () => explorerMenu(object.kind, { readOnly: isReadOnly(id), extension: Boolean(object.is_extension) }, run), object.name);
   parent.append(row);
+}
+
+// Keeps the folder's count right, and drops the folder with its last object.
+function removeExplorerRow(row) {
+  const folder = row.closest('.tree-folder');
+  row.remove();
+  if (!folder) return;
+  const count = folder.querySelectorAll('.tree-object-row').length;
+  if (count) folder.firstElementChild.lastElementChild.textContent = t(`explorer.group.${folder.dataset.kind}`, { count });
+  else folder.remove();
+}
+
+async function copyObjectName(name) {
+  try { await navigator.clipboard.writeText(name); }
+  catch { await showAlert(name, t('explorer.copyFailed')); }
+}
+
+async function editExplorerTable(id, schema, table, onRenamed) {
+  try {
+    const payload = await invoke('table_detail', { id, schema, table: table.name });
+    openAlterTableDialog(id, schema, table.name, payload.detail, { preserveExplorer: true, onApplied: onRenamed });
+  } catch (error) {
+    await showAlert(errorMessage(error, t, 'explorer.tableStructureFailed'), t('explorer.tableEditorUnavailable'));
+  }
+}
+
+function openBackupForConnection(id) {
+  state.selectedConnectionId = id;
+  for (const select of ['admin-connection', 'backup-connection']) byId(select).value = id;
+  byId('backup-connection').dispatchEvent(new Event('change'));
+  syncConnectionMarkers();
+  switchView('admin', id);
+  showAdminWorkspaceSection('backup');
 }
 
 function openAdminForConnection(id) {
   state.selectedConnectionId = id;
   byId('admin-connection').value = id; syncConnectionMarkers();
-  switchView('admin');
+  switchView('admin', id);
   showAdminWorkspaceSection('administration');
 }
 
@@ -4349,20 +5237,11 @@ async function resetSequence(id, schema, name) {
 function renderExplorerExtensions(id, tree, extensions) {
   const installed = extensions?.installed || [];
   if (!installed.length) return;
-  const group = document.createElement('div');
-  group.className = 'tree-group';
-  group.dataset.loaded = 'true';
-  const button = document.createElement('button');
-  button.type = 'button';
-  button.className = 'tree-item';
-  button.textContent = `▾ ${t('explorer.extensions', { count: installed.length })}`;
-  const children = document.createElement('div');
-  children.className = 'tree-children';
-  button.addEventListener('click', () => {
-    children.hidden = !children.hidden;
-    button.textContent = `${children.hidden ? '▸' : '▾'} ${t('explorer.extensions', { count: installed.length })}`;
-  });
+  const group = explorerGroup(tree, t('explorer.extensions', { count: installed.length }), (target) => setExplorerGroup(target, target.children[1].hidden));
+  group.dataset.loadState = 'loaded';
   for (const extension of installed) {
+    const row = document.createElement('div');
+    row.className = 'tree-object-row';
     const item = document.createElement('button');
     item.type = 'button';
     item.className = 'tree-item schema-object';
@@ -4373,14 +5252,13 @@ function renderExplorerExtensions(id, tree, extensions) {
     detail.textContent = extension.installed_version || 'installed';
     item.append(name, detail);
     item.addEventListener('click', () => openAdminForConnection(id));
-    children.append(item);
+    row.append(item);
+    group.children[1].append(row);
   }
-  group.append(button, children);
-  tree.append(group);
 }
 
 function renderExplorerRetry(id, title, message) {
-  const tree = byId('explorer-tree');
+  const tree = explorerTree(id);
   const failure = errorState(title, message);
   const retry = document.createElement('button');
   retry.type = 'button';
@@ -4391,100 +5269,68 @@ function renderExplorerRetry(id, title, message) {
   tree.replaceChildren(failure);
 }
 
-function renderExplorerTables(id, schemaName, children, tables, objects = []) {
+function renderExplorerObjects(id, schemaName, children, tables, objects = []) {
   children.replaceChildren();
-  if (tables.length) explorerSection(children, t('explorer.tablesAndViews'));
-  for (const table of tables) {
-    const tableItem = document.createElement('button');
-    tableItem.type = 'button';
-    tableItem.className = 'tree-item';
-    const tableName = document.createElement('span');
-    tableName.className = 'tree-item-label';
-    tableName.textContent = `${table.kind === 'view' ? '◇' : '▦'} ${table.name}`;
-    const estimate = document.createElement('small');
-    estimate.textContent = formatEstimatedRows(table.estimated_rows);
-    tableItem.append(tableName, estimate);
-    tableItem.addEventListener('click', () => openTable(id, schemaName, table.name, table.kind));
-    const row = document.createElement('div'); row.className = 'tree-table-row';
-    const edit = document.createElement('button'); edit.className = 'button small tree-object-action'; edit.type = 'button'; edit.textContent = t('common.edit');
-    if (table.kind === 'table') {
-      edit.addEventListener('click', async () => {
-        edit.disabled = true;
-        try {
-          const payload = await invoke('table_detail', { id, schema: schemaName, table: table.name });
-          openAlterTableDialog(id, schemaName, table.name, payload.detail, {
-            preserveExplorer: true,
-            onApplied: (newName) => { table.name = newName; tableName.textContent = `▦ ${newName}`; },
-          });
-        } catch (error) {
-          await showAlert(errorMessage(error, t, 'explorer.tableStructureFailed'), t('explorer.tableEditorUnavailable'));
-        } finally {
-          edit.disabled = false;
-        }
-      });
-    } else {
-      edit.addEventListener('click', () => void editViewDefinition(id, schemaName, table.name));
-    }
-    row.append(tableItem, edit); children.append(row);
+  const groups = schemaGroups(tables, objects);
+  for (const [index, { kind, items }] of groups.entries()) {
+    const content = explorerFolder(children, t(`explorer.group.${kind}`, { count: items.length }), index === 0);
+    content.parentElement.dataset.kind = kind;
+    for (const object of items) appendExplorerObject(content, id, schemaName, object);
   }
-  const { programming, sequences } = groupSchemaObjects(objects);
-  const programmingArea = explorerFolder(children, t('nav.programming'));
-  if (programming.length) {
-    for (const object of programming) appendSchemaObjectRow(programmingArea, id, schemaName, object);
-  } else {
-    const empty = document.createElement('div'); empty.className = 'tree-folder-empty'; empty.textContent = t('explorer.noProgramming'); programmingArea.append(empty);
+  if (!groups.length) {
+    const empty = document.createElement('div'); empty.className = 'tree-folder-empty'; empty.textContent = t('explorer.emptySchema'); children.append(empty);
   }
-  if (sequences.length) explorerSection(children, t('explorer.sequences'));
-  for (const object of sequences) appendSchemaObjectRow(children, id, schemaName, object);
+  markExplorerDetail();
 }
 
-function cancelExplorerSchemaLoad(group, schemaName) {
+function cancelExplorerSchemaLoad(group) {
   group.dataset.requestToken = String(Number(group.dataset.requestToken || 0) + 1);
   group.dataset.loadState = 'idle';
-  group.dataset.loaded = 'false';
-  const button = group.firstElementChild;
-  const children = group.querySelector('.tree-children');
-  if (button) button.textContent = `▸ ${schemaName}`;
-  if (children) {
-    children.hidden = true;
-    children.replaceChildren();
-  }
+  group.children[1].replaceChildren();
+  setExplorerGroup(group, false);
 }
 
 async function loadExplorerSchemaGroup(id, schemaName, group) {
   const token = Number(group.dataset.requestToken || 0) + 1;
   group.dataset.requestToken = String(token);
   group.dataset.loadState = 'loading';
-  group.dataset.loaded = 'false';
-  const button = group.firstElementChild;
-  const children = group.querySelector('.tree-children');
-  button.textContent = `× ${schemaName} · ${t('explorer.schemaLoading')}`;
-  children.hidden = false;
+  const children = group.children[1];
+  setExplorerGroup(group, true, '×', ` · ${t('explorer.schemaLoading')}`);
   children.replaceChildren(errorState(t('explorer.loadingObjects'), t('explorer.loadingObjectsHint')));
+  // Another database may be selected meanwhile; only a closed or reloaded tree makes this stale.
+  const stale = () => Number(group.dataset.requestToken) !== token || !explorerTrees.get(id)?.contains(group);
   try {
     const [tables, objects] = await Promise.all([
       invoke('list_tables', { id, schema: schemaName }),
       invoke('list_schema_objects', { id, schema: schemaName }),
     ]);
-    if (Number(group.dataset.requestToken) !== token || state.selectedConnectionId !== id || !group.isConnected) return false;
-    renderExplorerTables(id, schemaName, children, tables, objects);
+    if (stale()) return false;
+    renderExplorerObjects(id, schemaName, children, tables, objects);
     group.dataset.loadState = 'loaded';
-    group.dataset.loaded = 'true';
-    button.textContent = `▾ ${schemaName}`;
+    setExplorerGroup(group, true);
     return true;
   } catch (error) {
-    if (Number(group.dataset.requestToken) !== token || state.selectedConnectionId !== id || !group.isConnected) return false;
+    if (stale()) return false;
     group.dataset.loadState = 'error';
-    group.dataset.loaded = 'false';
-    button.textContent = `↻ ${schemaName}`;
+    setExplorerGroup(group, true, '↻');
     children.replaceChildren(errorState(t('explorer.objectsFailed'), t('explorer.objectsFailedHint')));
     return false;
   }
 }
 
+async function toggleExplorerSchema(id, schemaName, group) {
+  selectExplorerSchema(id, schemaName);
+  if (group.dataset.loadState === 'loading') cancelExplorerSchemaLoad(group);
+  else if (group.dataset.loadState === 'loaded') setExplorerGroup(group, group.children[1].hidden);
+  else {
+    await loadExplorerSchemaGroup(id, schemaName, group);
+    filterExplorerTree();
+  }
+}
+
 async function loadExplorerTablesForFilter(id) {
   const request = ++state.explorerFilterRequest;
-  const groups = [...byId('explorer-tree').querySelectorAll('.tree-group')];
+  const groups = [...(explorerTrees.get(id)?.querySelectorAll('.tree-group') || [])];
   await Promise.all(groups.filter((group) => group.dataset.schema && !['loaded', 'loading'].includes(group.dataset.loadState)).map(async (group) => {
     const schemaName = group.dataset.schema;
     await loadExplorerSchemaGroup(id, schemaName, group);
@@ -4503,18 +5349,23 @@ async function openExplorer(id) {
   byId('open-erd').disabled = true;
   const connection = state.connections.find((item) => item.id === id);
   if (!connection) return;
-  if (connection.state !== 'connected') await connect(id);
+  if (connection.state !== 'connected') await connect(id, true);
   if (request !== state.explorerConnectionRequest || state.selectedConnectionId !== id) return;
+  const tree = explorerTree(id);
+  tree.dataset.loaded = 'false';
+  const reopen = [...tree.querySelectorAll('.tree-group[data-schema]')].filter((group) => !group.children[1].hidden).map((group) => group.dataset.schema);
+  explorerCollapsed.delete(`session:${id}`);
+  explorerCollapsed.delete(`connection:${connection.parent_id || id}`);
   renderExplorerConnections();
   const current = state.connections.find((item) => item.id === id);
   if (current?.state !== 'connected') {
     byId('explorer-status').textContent = t('explorer.connectFailed');
-    renderExplorerRetry(id, t('explorer.connectFailedTitle'), t('explorer.connectFailedHint'));
+    renderExplorerRetry(id, t('explorer.connectFailedTitle'), current?.error || t('explorer.connectFailedHint'));
     return;
   }
-  byId('explorer-status').textContent = current.label;
+  byId('explorer-status').textContent = '';
   updateExplorerObjectActions();
-  const tree = byId('explorer-tree');
+  void loadExplorerDatabases(current.parent_id || current.id);
   tree.replaceChildren();
   const loading = document.createElement('div');
   loading.className = 'empty-state';
@@ -4531,38 +5382,12 @@ async function openExplorer(id) {
     tree.replaceChildren();
     if (extensionsResult.status === 'fulfilled') renderExplorerExtensions(id, tree, extensionsResult.value);
     for (const schema of schemas) {
-      const group = document.createElement('div');
-      group.className = 'tree-group';
+      const group = explorerGroup(tree, schema.name, (target) => void toggleExplorerSchema(id, schema.name, target));
       group.dataset.schema = schema.name;
-      group.dataset.loaded = 'false';
-      group.dataset.loadState = 'idle';
-      group.dataset.requestToken = '0';
-      const button = document.createElement('button');
-      button.type = 'button';
-      button.className = 'tree-item';
-      button.textContent = `▸ ${schema.name}`;
-      const children = document.createElement('div');
-      children.className = 'tree-children';
-      button.addEventListener('click', async () => {
-        state.selectedSchema = schema.name;
-        byId('open-erd').disabled = false;
-        updateExplorerObjectActions();
-        if (group.dataset.loadState === 'loading') {
-          cancelExplorerSchemaLoad(group, schema.name);
-          return;
-        }
-        if (group.dataset.loadState === 'loaded') {
-          children.hidden = !children.hidden;
-          button.textContent = `${children.hidden ? '▸' : '▾'} ${schema.name}`;
-          return;
-        }
-        await loadExplorerSchemaGroup(id, schema.name, group);
-        filterExplorerTree();
-      });
-      group.append(button, children);
-      tree.append(group);
-      filterExplorerTree();
+      if (reopen.includes(schema.name)) void loadExplorerSchemaGroup(id, schema.name, group).then(filterExplorerTree);
     }
+    tree.dataset.loaded = 'true';
+    filterExplorerTree();
     if (!schemas.length) tree.append(errorState(t('explorer.noSchemas'), t('explorer.noSchemasHint')));
   } catch (error) {
     if (request !== state.explorerConnectionRequest || state.selectedConnectionId !== id) return;
@@ -4570,14 +5395,20 @@ async function openExplorer(id) {
   }
 }
 
-function switchView(name) {
+function switchView(name, connectionId = shownConnectionId()) {
+  state.view = name;
   for (const button of document.querySelectorAll('[data-view]')) {
     const active = button.dataset.view === name;
     button.classList.toggle('active', active);
     if (active) button.setAttribute('aria-current', 'page'); else button.removeAttribute('aria-current');
   }
-  for (const view of ['connections', 'explorer', 'programming', 'dashboard', 'admin', 'assistant', 'query', 'preferences', 'table-detail', 'erd']) byId(`view-${view}`).hidden = view !== name;
+  for (const view of ['connections', 'explorer', 'programming', 'dashboard', 'admin', 'assistant', 'query', 'preferences', 'erd']) byId(`view-${view}`).hidden = view !== name;
   byId('page-title').textContent = t(`nav.${name}`);
+  carryConnection(name, connectionId);
+  syncConnectionMarkers();
+  byId('document-bar').hidden = !['query', 'explorer', 'erd'].includes(name);
+  byId('query-workspace-nav').hidden = name !== 'query';
+  renderQueryTabs();
   if (name === 'explorer') renderExplorerConnections();
   if (name === 'programming') openProgramming();
   if (name === 'dashboard') loadDashboard(byId('dashboard-connection').value);
@@ -4616,6 +5447,7 @@ async function renderCommandPalette(filter = '') {
     item.addEventListener('click', () => {
       closeCommandPalette();
       if (view === 'assistant') { assistantReturnView = null; byId('assistant-back').hidden = true; }
+      if (view === 'explorer') { showObjectPane(true); byId('explorer-filter').focus(); return; }
       switchView(view);
       if (querySection) showQueryWorkspaceSection(querySection);
       if (adminSection) showAdminWorkspaceSection(adminSection);
@@ -4645,13 +5477,25 @@ async function renderCommandPalette(filter = '') {
       item.addEventListener('click', () => {
         closeCommandPalette();
         if (result.table) openTable(state.selectedConnectionId, result.schema, result.table, result.kind === 'view' ? 'view' : 'table');
-        else switchView('explorer');
+        else showObjectPane(true);
       });
       list.append(item);
     }
   } catch (error) {
     if (request === commandSearchRequest) { loading.replaceChildren(); loading.append(errorState(t('palette.databaseSearchUnavailable'), t('palette.reconnectAndTryAgain'))); }
   }
+}
+
+function moveCommandSelection(event) {
+  const items = [...byId('command-list').querySelectorAll('.command-item')];
+  if (!items.length || !['ArrowDown', 'ArrowUp', 'Enter'].includes(event.key)) return;
+  event.preventDefault();
+  const index = items.findIndex((item) => item.classList.contains('active'));
+  if (event.key === 'Enter') { items[Math.max(0, index)].click(); return; }
+  const next = (index + (event.key === 'ArrowDown' ? 1 : index < 0 ? 0 : -1) + items.length) % items.length;
+  items[index]?.classList.remove('active');
+  items[next].classList.add('active');
+  items[next].scrollIntoView({ block: 'nearest' });
 }
 
 function openCommandPalette() {
@@ -4760,15 +5604,83 @@ function bindWindowControls() {
   void syncWindowState();
 }
 
-function bindSidebarToggle() {
-  const sidebar = document.querySelector('.sidebar');
+function showObjectPane(visible) {
   const toggle = byId('sidebar-toggle');
-  if (!sidebar || !toggle) return;
-  toggle.addEventListener('click', () => {
-    const collapsed = sidebar.classList.toggle('collapsed');
-    toggle.setAttribute('aria-expanded', String(!collapsed));
-    toggle.setAttribute('aria-label', collapsed ? t('sidebar.show') : t('sidebar.hide'));
-    toggle.title = collapsed ? t('sidebar.show') : t('sidebar.hide');
+  byId('object-pane').classList.toggle('collapsed', !visible);
+  toggle.setAttribute('aria-expanded', String(visible));
+  toggle.title = visible ? t('sidebar.hide') : t('sidebar.show');
+  toggle.setAttribute('aria-label', toggle.title);
+}
+
+function bindSidebarToggle() {
+  byId('sidebar-toggle').addEventListener('click', () => showObjectPane(byId('object-pane').classList.contains('collapsed')));
+}
+
+// Menus made of <details> close like any other menu: on a choice, outside clicks and Escape.
+function bindActionMenus() {
+  for (const menu of document.querySelectorAll('.action-menu')) {
+    menu.addEventListener('click', (event) => { if (event.target.closest('.menu-action')) menu.open = false; });
+    menu.addEventListener('keydown', (event) => {
+      if (event.key !== 'Escape' || !menu.open) return;
+      event.stopPropagation();
+      menu.open = false;
+      menu.querySelector('summary').focus();
+    });
+    document.addEventListener('pointerdown', (event) => { if (!menu.contains(event.target)) menu.open = false; });
+  }
+}
+
+// A divider moves with the pointer or the arrow keys; a double click restores the default size.
+// `read` turns a pointer position into a size and `apply` receives it already within the limits.
+function bindSplitter(id, { keys: [less, more], step, limits, read, current, apply, reset }) {
+  const splitter = byId(id);
+  const resize = (size) => {
+    const [smallest, largest] = limits();
+    const next = Math.round(Math.max(smallest, Math.min(largest, size)));
+    apply(next);
+    splitter.setAttribute('aria-valuemin', String(smallest));
+    splitter.setAttribute('aria-valuemax', String(largest));
+    splitter.setAttribute('aria-valuenow', String(next));
+  };
+  splitter.addEventListener('pointerdown', (event) => { event.preventDefault(); splitter.setPointerCapture(event.pointerId); });
+  splitter.addEventListener('pointermove', (event) => { if (splitter.hasPointerCapture(event.pointerId)) resize(read(event)); });
+  splitter.addEventListener('keydown', (event) => {
+    if (![less, more].includes(event.key)) return;
+    event.preventDefault();
+    resize(current() + (event.key === more ? step : -step));
+  });
+  splitter.addEventListener('dblclick', () => { reset(); splitter.setAttribute('aria-valuenow', String(Math.round(current()))); });
+}
+
+function bindSplitters() {
+  const pane = byId('object-pane');
+  const root = document.documentElement.style;
+  bindSplitter('object-pane-splitter', {
+    keys: ['ArrowLeft', 'ArrowRight'], step: 20,
+    limits: () => [200, Math.round(Math.min(720, window.innerWidth * 0.5))],
+    read: (event) => event.clientX - pane.getBoundingClientRect().left,
+    current: () => pane.getBoundingClientRect().width,
+    apply: (size) => root.setProperty('--object-pane-width', `${size}px`),
+    reset: () => root.removeProperty('--object-pane-width'),
+  });
+  const query = byId('editor-splitter').parentElement;
+  const share = (bottom) => { const bounds = query.getBoundingClientRect(); return ((bottom - bounds.top) / bounds.height) * 100; };
+  bindSplitter('editor-splitter', {
+    keys: ['ArrowUp', 'ArrowDown'], step: 4,
+    limits: () => [15, 80],
+    read: (event) => share(event.clientY),
+    current: () => share(byId('editor-splitter').getBoundingClientRect().top),
+    apply: (size) => query.style.setProperty('--editor-share', `${size}%`),
+    reset: () => query.style.removeProperty('--editor-share'),
+  });
+  const code = byId('programming-editor');
+  bindSplitter('programming-splitter', {
+    keys: ['ArrowUp', 'ArrowDown'], step: 40,
+    limits: () => [160, 1600],
+    read: (event) => event.clientY - code.getBoundingClientRect().top,
+    current: () => code.getBoundingClientRect().height,
+    apply: (size) => { code.parentElement.classList.add('sized'); code.parentElement.style.setProperty('--code-height', `${size}px`); },
+    reset: () => code.parentElement.classList.remove('sized'),
   });
 }
 
@@ -4778,7 +5690,7 @@ async function boot() {
     if (!invoke) throw new Error('Tauri IPC is unavailable');
     const health = await invoke('health');
     byId('health-label').textContent = health.ready ? t('health.ready') : t('health.unavailable');
-    byId('health-value').textContent = health.ready ? t('health.bridgeOnline') : t('health.bridgeOffline');
+    byId('status-health').dataset.state = health.ready ? 'ready' : 'error';
     // A Flatpak store delivers updates itself, so the GitHub release check is not offered there.
     byId('updates-managed').hidden = !health.updates_managed;
     byId('check-updates-startup-row').hidden = Boolean(health.updates_managed);
@@ -4787,20 +5699,20 @@ async function boot() {
     if (preferences.check_updates_on_startup && !health.updates_managed) void checkForUpdates(false);
   } catch (error) {
     byId('health-label').textContent = t('health.error');
-    byId('health-value').textContent = t('health.bridgeUnavailable');
+    byId('status-health').dataset.state = 'error';
   }
 }
 
 byId('new-connection').addEventListener('click', () => showForm());
 byId('open-command-palette').addEventListener('click', openCommandPalette);
 for (const element of document.querySelectorAll('[data-close-command-palette]')) element.addEventListener('click', closeCommandPalette);
+byId('command-search').addEventListener('keydown', moveCommandSelection);
 byId('command-search').addEventListener('input', (event) => renderCommandPalette(event.target.value));
 document.addEventListener('keydown', (event) => {
   if ((event.ctrlKey || event.metaKey) && ['k', 'p'].includes(event.key.toLowerCase())) { event.preventDefault(); openCommandPalette(); }
-  if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 't') { event.preventDefault(); switchView('query'); showQueryWorkspaceSection('editor'); newQueryTab(); }
-  if ((event.ctrlKey || event.metaKey) && event.shiftKey && event.key.toLowerCase() === 's') { event.preventDefault(); switchView('query'); showQueryWorkspaceSection('editor'); void saveCurrentSnippet(); }
+  if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 't') { event.preventDefault(); const id = shownConnectionId(); switchView('query'); showQueryWorkspaceSection('editor'); newQueryTab(id); }
   if (event.key === 'F8') { event.preventDefault(); switchView('query'); showQueryWorkspaceSection('editor'); runQuery(); }
-  if (event.key === 'F10') { event.preventDefault(); switchView('query'); showQueryWorkspaceSection('editor'); runQuery('explain'); }
+  if (event.key === 'F10' && !event.shiftKey) { event.preventDefault(); switchView('query'); showQueryWorkspaceSection('editor'); runQuery('explain'); }
   if (event.key === 'Escape' && !byId('ai-review-dialog').hidden) { event.preventDefault(); closeAiReviewDialog(); }
   if (event.key === 'Escape' && !byId('command-palette').hidden) closeCommandPalette();
 });
@@ -4847,6 +5759,8 @@ byId('run-query').addEventListener('click', () => runQuery());
 byId('run-script').addEventListener('click', () => runQuery('script'));
 byId('explain-query').addEventListener('click', () => runQuery('explain'));
 byId('cancel-query').addEventListener('click', cancelQuery);
+byId('ssl').addEventListener('change', syncTlsFields);
+byId('ssl-verify').addEventListener('change', syncTlsFields);
 byId('export-csv').addEventListener('click', () => downloadResult('csv'));
 byId('export-json').addEventListener('click', () => downloadResult('json'));
 byId('copy-result').addEventListener('click', copyResult);
@@ -4875,14 +5789,30 @@ function handleAutocompleteKeydown(event) {
 }
 byId('sql-editor').addEventListener('keydown', (event) => {
   if (handleAutocompleteKeydown(event)) return;
-  if ((event.ctrlKey || event.metaKey) && event.key === 'Enter') { event.preventDefault(); runQuery(); }
+  if (!(event.ctrlKey || event.metaKey)) return;
+  if (event.key === 'Enter') { event.preventDefault(); runQuery(); }
+  else if (event.key.toLowerCase() === 's') { event.preventDefault(); void saveSqlFile(event.shiftKey); }
+  else if (event.key.toLowerCase() === 'o') { event.preventDefault(); void openSqlFile(); }
 });
+byId('open-sql-file').addEventListener('click', () => void openSqlFile());
+byId('save-sql-file').addEventListener('click', () => void saveSqlFile());
+byId('save-sql-file-as').addEventListener('click', () => void saveSqlFile(true));
+for (const id of ['connection-switcher', 'query-connection-button']) byId(id).addEventListener('click', (event) => openConnectionSwitcher(event.currentTarget));
+byId('theme-toggle').addEventListener('click', () => document.querySelector(`[data-theme-choice="${document.documentElement.dataset.theme === 'light' ? 'dark' : 'light'}"]`).click());
+bindActionMenus();
+bindSplitters();
+for (const button of document.querySelectorAll('[data-result-section]')) button.addEventListener('click', () => showResultSection(button.dataset.resultSection));
+for (const type of ['keyup', 'pointerup', 'focus', 'select']) byId('sql-editor').addEventListener(type, syncCurrentStatement);
+document.addEventListener('selectionchange', () => { if (document.activeElement === byId('sql-editor')) syncCurrentStatement(); });
+setupNameDragging();
 byId('sql-editor').addEventListener('input', () => { syncEditorHighlight(); void updateAutocomplete(); });
+byId('sql-editor').addEventListener('input', markUnsavedSql);
 byId('sql-editor').addEventListener('click', hideAutocomplete);
 byId('sql-editor').addEventListener('scroll', () => {
   const overlay = byId('sql-editor-highlight');
   overlay.scrollTop = byId('sql-editor').scrollTop;
   overlay.scrollLeft = byId('sql-editor').scrollLeft;
+  byId('sql-editor-lines').scrollTop = byId('sql-editor').scrollTop;
   hideAutocomplete();
 });
 byId('programming-editor').addEventListener('input', () => {
@@ -4932,12 +5862,22 @@ byId('programming-editor').addEventListener('keydown', (event) => {
   if (event.key.toLowerCase() === 's') { event.preventDefault(); void saveProgrammingFile(); }
   if (event.key === 'Enter') { event.preventDefault(); void validateProgrammingDefinition(); }
 });
-byId('query-connection').addEventListener('change', () => { void completionIndexFor(byId('query-connection').value); });
+byId('query-connection').addEventListener('change', () => { currentQueryTab().connectionId = byId('query-connection').value; void completionIndexFor(byId('query-connection').value); });
 document.addEventListener('click', (event) => {
   if (autocompletePopup && !autocompletePopup.hidden && !event.target.closest('.sql-editor-wrap')) hideAutocomplete();
 });
 byId('open-erd').addEventListener('click', openErd);
-byId('back-to-explorer').addEventListener('click', returnToExplorer);
+byId('explorer-tree').addEventListener('keydown', handleExplorerKeydown);
+byId('explorer-tree').addEventListener('contextmenu', (event) => {
+  const item = explorerRowItem(event.target);
+  if (item && openExplorerMenu(item, event.clientX, event.clientY)) event.preventDefault();
+});
+byId('explorer-tree').addEventListener('click', (event) => {
+  const button = event.target.closest('.tree-menu-button');
+  if (!button) return;
+  const bounds = button.getBoundingClientRect();
+  openExplorerMenu(explorerRowItem(button), bounds.left, bounds.bottom + 4);
+});
 byId('new-schema').addEventListener('click', () => void createSchemaFromExplorer());
 byId('new-table').addEventListener('click', () => openCreateTableDialog(state.selectedConnectionId, state.selectedSchema));
 byId('new-function').addEventListener('click', () => void newProgrammingFromExplorer('function'));

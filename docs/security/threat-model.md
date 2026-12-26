@@ -21,8 +21,10 @@ arbitrários enviados pelo frontend.
 A única janela é `main` e sua capability concede apenas cinco controles explícitos da própria
 janela (fechar, minimizar, maximizar, alternar maximização e iniciar drag). Não há plugins de
 filesystem, dialog, shell, process, HTTP ou URL remota habilitados. Os seletores nativos de arquivo
-são abertos por dois comandos Rust estreitos usando `rfd`; não concedem uma API de arquivo à
-webview. A execução de
+são abertos por comandos Rust estreitos usando `rfd`; não concedem uma API de arquivo à
+webview. Os arquivos `.sql` do editor (`src-tauri/src/sql_files.rs`) chegam a ela só com o nome e um
+número: salvar de novo só alcança um arquivo que o usuário já escolheu no diálogo, e nunca por cima
+de uma alteração feita por outro programa. A execução de
 backup usa somente os binários fixos `pg_dump`, `pg_restore` e `psql`, iniciados pelo backend sem
 shell intermediário.
 
@@ -81,6 +83,20 @@ podem imprimir valores e mensagens do servidor podem ecoar dados. A UI recebe so
 sucesso/cancelamento e exit code, nunca a saída bruta, SQL, resultado ou caminho. Ausência do
 binário vira uma mensagem allowlisted sem revelar a resolução de `PATH`.
 
+## TLS e SSH
+
+- `ssl` sozinho criptografa, mas aceita qualquer certificado: não protege contra um intermediário
+  ativo. Conexões salvas antes da opção continuam assim.
+- `ssl_verify` exige certificado válido, emitido para o host configurado e assinado por uma CA do
+  sistema ou do arquivo `ssl_ca_path`, que substitui as do sistema. O certificado precisa de SAN; o
+  CN é ignorado. Arquivo de CA ilegível ou vazio é erro, nunca volta para o modo sem verificação.
+  Um servidor que responde não ter TLS também é erro nesse modo; a conexão nunca segue em texto puro.
+- Pelo túnel SSH, o certificado é conferido com o host do PostgreSQL, não com `127.0.0.1`.
+- `pg_dump`, `pg_restore` e `psql` recebem `verify-full` e a mesma CA. Sem arquivo de CA, usam
+  `sslrootcert=system`, que exige libpq 16 ou mais novo; versões anteriores falham.
+- A chave do servidor SSH é conferida em `~/.ssh/known_hosts` (confiança no primeiro uso, recusa se
+  mudar). Certificados de host SSH são recusados.
+
 ## Ambiente e modo somente leitura
 
 Cada conexão pode declarar o ambiente (`development`, `staging` ou `production`) e o modo somente
@@ -120,7 +136,8 @@ gateway). Para esse destino configurável:
   sem chave salva, a requisição sai sem cabeçalho `Authorization`. A URL base fica no TOML porque
   não é segredo.
 - O tool loop e o limite diário são os mesmos dos outros provedores: só ferramentas de inspeção
-  read-only, nunca DDL/DML. O custo estimado não é calculado para esse provedor.
+  read-only, nunca DDL/DML. O `run_select` usa um cursor em transação `READ ONLY` e lê no máximo 51
+  linhas; funções com efeito fora do banco continuam limitadas só pelos privilégios da role. O custo estimado não é calculado para esse provedor.
 
 O schema, amostras de até 50 linhas e o SQL revisado chegam a qualquer provedor escolhido; com um
 servidor local, esses dados não saem da máquina.

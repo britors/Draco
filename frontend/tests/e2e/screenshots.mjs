@@ -178,15 +178,17 @@ async function selectConnection(session, selectId) {
 }
 
 async function openExplorerSchema(session) {
-  await session.click('[data-view="explorer"]');
-  await session.waitFor('the Explorer connection', `
-    const [label] = arguments;
-    const item = [...document.querySelectorAll('#explorer-connections button')]
-      .find((button) => button.textContent.includes(label));
-    if (!item) return false;
-    item.click();
-    return true;
-  `, CONNECTION_LABEL);
+  // The tree opened with the connection, before the fixture schema existed.
+  const listed = await session.run(`return Boolean(document.querySelector('.tree-group[data-schema="' + arguments[0] + '"]'));`, SCHEMA);
+  if (!listed) {
+    await session.waitFor('the database menu', `
+      const row = document.querySelector('#explorer-tree .explorer-database .tree-item[aria-current="true"]')?.parentElement;
+      if (!row) return false;
+      row.querySelector('.tree-menu-button').click();
+      return document.querySelectorAll('.context-menu .context-menu-item').length > 2;
+    `);
+    await session.run(`document.querySelectorAll('.context-menu .context-menu-item')[2].click();`);
+  }
   await session.waitFor('the store schema', `
     const button = document.querySelector('.tree-group[data-schema="' + arguments[0] + '"] > .tree-item');
     if (!button) return false;
@@ -228,7 +230,6 @@ try {
   // 1. SQL editor with a highlighted query and its result grid.
   await runSql(session, 'run-query', REPORT_QUERY);
   await session.run(`document.getElementById('sql-editor').blur();`);
-  await scrollTo(session, '#query-connection', 64);
   await capture(session, '01-sql-editor');
   await scrollTo(session, null);
 
@@ -244,7 +245,7 @@ try {
     return true;
   `, SCHEMA, 'orders');
   await session.waitFor('the table detail', `
-    if (document.getElementById('view-table-detail').hidden) return false;
+    if (document.getElementById('detail-panel').hidden) return false;
     const content = document.getElementById('detail-content');
     return content.textContent.includes('CREATE TABLE') && content.querySelectorAll('.table-data-grid tbody tr').length > 0;
   `);
@@ -253,7 +254,7 @@ try {
 
   // 3. Entity-relationship diagram of the schema.
   await openExplorerSchema(session);
-  await session.click('#open-erd');
+  await session.run(`document.getElementById('open-erd').click();`);
   await session.waitFor('the ERD', `return document.querySelector('#erd-content svg, #erd-content canvas, #erd-content .erd-canvas') !== null;`);
   await capture(session, '03-erd');
 

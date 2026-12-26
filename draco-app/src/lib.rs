@@ -12,7 +12,9 @@ use std::time::Instant;
 
 use draco_core::assistant;
 pub use draco_core::connection::ConnectionEnvironment;
-use draco_core::connection::{validate_connection, DbConnection, DbConnectionDraft};
+use draco_core::connection::{
+    database_session_id, split_session_id, validate_connection, DbConnection, DbConnectionDraft,
+};
 use draco_core::error::CoreError;
 use draco_core::github;
 pub use draco_core::github::{GithubBranch, GithubConnection, GithubPullRequest, GithubRepository};
@@ -20,6 +22,7 @@ use draco_core::manager::{ConnectionManager, ConnectionStatus};
 use draco_core::postgres::backup::{
     DumpFormat, DumpOptions, RestoreOptions, ToolConnection, ToolEvent,
 };
+pub use draco_core::postgres::notices::ServerNotice;
 pub use draco_core::postgres::queries::{
     ReplicaRow, ReplicationSlotRow, ReplicationStatus, StandbyStatus,
 };
@@ -149,12 +152,16 @@ impl From<ConnectionStatus> for ConnectionState {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ConnectionView {
     pub id: String,
+    /// The saved connection this session was opened from, when it is a session in another database.
+    pub parent_id: Option<String>,
     pub label: String,
     pub host: String,
     pub port: u16,
     pub database: String,
     pub user: String,
     pub ssl: bool,
+    pub ssl_verify: bool,
+    pub ssl_ca_path: Option<String>,
     pub ssh_enabled: bool,
     pub ssh_host: Option<String>,
     pub ssh_port: Option<u16>,
@@ -180,6 +187,10 @@ pub struct ConnectionInput {
     pub database: String,
     pub user: String,
     pub ssl: bool,
+    #[serde(default)]
+    pub ssl_verify: bool,
+    #[serde(default)]
+    pub ssl_ca_path: Option<String>,
     pub ssh_enabled: bool,
     pub ssh_host: Option<String>,
     pub ssh_port: Option<u16>,
@@ -194,6 +205,16 @@ pub struct ConnectionInput {
     pub environment: Option<ConnectionEnvironment>,
     #[serde(default)]
     pub read_only: bool,
+}
+
+/// A database the connection's role may open.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DatabaseView {
+    pub name: String,
+    /// The database the saved connection itself uses.
+    pub current: bool,
+    /// Connection id of the session in this database, valid once it is open.
+    pub session_id: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -316,6 +337,8 @@ pub struct InsertTableRowInput {
     pub values_json: String,
 }
 
+pub use draco_core::postgres::queries::{BrowseFilter, BrowseOperator, BrowseSort};
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct DeleteTableRowInput {
     pub keys: Vec<TableCellInput>,
@@ -324,6 +347,7 @@ pub struct DeleteTableRowInput {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct BrowseTableView {
     pub columns: Vec<String>,
+    pub column_types: Vec<String>,
     pub rows: Vec<BTreeMap<String, String>>,
     pub primary_key_columns: Vec<String>,
     pub total: i64,
@@ -670,6 +694,14 @@ pub struct QueryResult {
     pub columns: Vec<String>,
     pub rows: Vec<serde_json::Map<String, serde_json::Value>>,
     pub duration_ms: u64,
+    /// Rows the statement returned; more than `rows.len()` when the result was cut.
+    pub total_rows: u64,
+    /// The SQL left a transaction open, so its changes were rolled back.
+    pub rolled_back: bool,
+    /// Type of each column; empty when unknown, as for scripts.
+    pub column_types: Vec<String>,
+    /// What the server said while the SQL ran (`RAISE NOTICE`, warnings).
+    pub notices: Vec<ServerNotice>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -805,12 +837,68 @@ impl Application {
         })
     }
 
-    pub async fn list_connections(&self) -> Vec<ConnectionView> {
+    pub async fn list_connections(&self) -> Result<Vec<ConnectionView>> {
+        store::check_connections()?;
         let manager = self.manager.lock().await;
-        store::list_connections()
+        Ok(store::list_connections()
             .into_iter()
+            .flat_map(|conn| {
+                let sessions = manager.database_sessions(&conn.id);
+                std::iter::once(conn).chain(sessions)
+            })
             .map(|conn| self.view_for(&manager, conn))
-            .collect()
+            .collect())
+    }
+
+    /// Databases of the server that the connection's role may open. `id` may be the saved
+    /// connection or one of its database sessions.
+    pub async fn list_databases(&self, id: &str) -> Result<Vec<DatabaseView>> {
+        let (driver, conn) = self.connected_context(split_session_id(id).0).await?;
+        Ok(queries::get_accessible_databases(&driver)
+            .await?
+            .into_iter()
+            .map(|name| {
+                let current = name == conn.database;
+                DatabaseView {
+                    session_id: if current {
+                        conn.id.clone()
+                    } else {
+                        database_session_id(&conn.id, &name)
+                    },
+                    current,
+                    name,
+                }
+            })
+            .collect())
+    }
+
+    /// Opens a session in another database of a connected connection, with the same credentials
+    /// and SSH tunnel. An open one is returned as is.
+    pub async fn open_database(&self, id: &str, database: &str) -> Result<ConnectionView> {
+        let connection_id = split_session_id(id).0;
+        let target = self
+            .list_databases(connection_id)
+            .await?
+            .into_iter()
+            .find(|view| view.name == database)
+            .ok_or_else(|| {
+                ApplicationError::ConnectionNotFound(database_session_id(connection_id, database))
+            })?;
+        if let Ok((_, conn)) = self.connected_context(&target.session_id).await {
+            let manager = self.manager.lock().await;
+            return Ok(self.view_for(&manager, conn));
+        }
+        let (parent, conn) = self.connected_context(connection_id).await?;
+        let conn = conn.for_database(database);
+        let password = secrets::get_password(connection_id).await?;
+        let driver = parent.connect_database(&conn, &password).await?;
+        let mut manager = self.manager.lock().await;
+        if !manager.add_database_session(conn.clone(), driver) {
+            return Err(ApplicationError::ConnectionNotActive(
+                connection_id.to_string(),
+            ));
+        }
+        Ok(self.view_for(&manager, conn))
     }
 
     pub async fn save_connection(&self, input: ConnectionInput) -> Result<ConnectionView> {
@@ -891,6 +979,9 @@ impl Application {
     }
 
     pub async fn delete_connection(&self, id: &str) -> Result<()> {
+        if split_session_id(id).1.is_some() {
+            return Err(ApplicationError::ConnectionNotFound(id.to_string()));
+        }
         {
             let mut manager = self.manager.lock().await;
             if manager.get(id).is_none() {
@@ -943,6 +1034,9 @@ impl Application {
         id: &str,
         statement_timeout_ms: u32,
     ) -> Result<ConnectionView> {
+        if let (connection_id, Some(database)) = split_session_id(id) {
+            return self.open_database(connection_id, database).await;
+        }
         let (ssh_enabled, has_jump_host) = {
             let manager = self.manager.lock().await;
             let managed = manager
@@ -1303,6 +1397,11 @@ impl Application {
         })
     }
 
+    pub async fn dashboard_activity(&self, id: &str) -> Result<queries::DashboardActivity> {
+        let (driver, _) = self.connected_driver(id).await?;
+        Ok(queries::get_dashboard_activity(&driver).await?)
+    }
+
     pub async fn table_detail(
         &self,
         id: &str,
@@ -1324,6 +1423,7 @@ impl Application {
         })
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub async fn browse_table_data(
         &self,
         id: &str,
@@ -1331,6 +1431,8 @@ impl Application {
         table: &str,
         offset: u64,
         limit: u32,
+        sort: Option<BrowseSort>,
+        filters: Vec<BrowseFilter>,
     ) -> Result<BrowseTableView> {
         validate_table_name(schema, table)?;
         if !(1..=200).contains(&limit) {
@@ -1347,17 +1449,27 @@ impl Application {
         })?;
         let (driver, _) = self.connected_driver(id).await?;
         let metadata = table_edit_metadata(&driver, schema, table).await?;
-        let result = queries::browse_table_data_ordered(
+        if let Some(sort) = &sort {
+            validate_table_column(&sort.column, &metadata.columns)?;
+        }
+        for filter in &filters {
+            validate_table_column(&filter.column, &metadata.columns)?;
+        }
+        let result = queries::browse_table_page(
             &driver,
             schema,
             table,
             offset_i64,
             i64::from(limit),
             &metadata.primary_keys,
+            sort.as_ref(),
+            &filters,
         )
-        .await?;
+        .await
+        .map_err(browse_error)?;
         Ok(BrowseTableView {
             columns: result.columns,
+            column_types: result.column_types,
             rows: result.rows,
             primary_key_columns: metadata.primary_keys,
             total: result.total,
@@ -1662,6 +1774,10 @@ impl Application {
             columns: result.columns,
             rows: result.rows,
             duration_ms: started.elapsed().as_millis() as u64,
+            total_rows: result.total_rows,
+            rolled_back: false,
+            column_types: Vec::new(),
+            notices: Vec::new(),
         })
     }
 
@@ -1725,6 +1841,26 @@ impl Application {
     pub async fn replication_status(&self, id: &str) -> Result<ReplicationStatus> {
         let (driver, _) = self.connected_driver(id).await?;
         Ok(queries::get_replication_status(&driver).await?)
+    }
+
+    /// Closes another session of the same database. Refused on a read-only connection: it rolls
+    /// back somebody's work, which PostgreSQL itself allows in a read-only session.
+    pub async fn terminate_session(&self, id: &str, pid: i32, backend_start: &str) -> Result<()> {
+        if pid <= 0 {
+            return Err(ApplicationError::InvalidInput(Validation::new(
+                "validation.activityPidMustBePositive",
+                "Activity PID must be positive",
+            )));
+        }
+        let (driver, _) = self.writable_driver(id).await?;
+        if queries::terminate_session(&driver, pid, backend_start).await? {
+            Ok(())
+        } else {
+            Err(ApplicationError::InvalidInput(Validation::new(
+                "validation.sessionNoLongerExists",
+                "The session no longer exists",
+            )))
+        }
     }
 
     pub async fn cancel_activity(&self, id: &str, pid: i32) -> Result<()> {
@@ -2306,7 +2442,7 @@ impl Application {
             )));
         }
         let (driver, conn) = self.connected_context(id).await?;
-        let password = secrets::get_password(id).await?;
+        let password = secrets::get_password(split_session_id(id).0).await?;
         let cancel_rx = self.register_operation(operation_id).await?;
         let (events_tx, mut events_rx) = mpsc::unbounded_channel();
         let operation_id_owned = operation_id.to_string();
@@ -2315,7 +2451,6 @@ impl Application {
                 password: &password,
                 database: &conn.database,
                 user: &conn.user,
-                ssl: conn.ssl,
             };
             match operation {
                 ToolOperation::Dump(options) => {
@@ -2417,12 +2552,16 @@ impl Application {
             conn_label,
             timestamp: now_millis(),
             duration_ms,
-            row_count: result.rows.len() as i64,
+            row_count: result.total_rows as i64,
         });
         Ok(QueryResult {
             columns: result.columns,
             rows: result.rows,
             duration_ms: duration_ms as u64,
+            total_rows: result.total_rows,
+            rolled_back: result.rolled_back,
+            column_types: result.column_types,
+            notices: result.notices,
         })
     }
 
@@ -2468,6 +2607,10 @@ impl Application {
             columns: vec!["QUERY PLAN".to_string()],
             rows: vec![row],
             duration_ms: duration_ms as u64,
+            total_rows: 1,
+            rolled_back: false,
+            column_types: Vec::new(),
+            notices: Vec::new(),
         })
     }
 
@@ -2533,14 +2676,21 @@ impl Application {
 
     fn view_for(&self, manager: &ConnectionManager, conn: DbConnection) -> ConnectionView {
         let managed = manager.get(&conn.id);
+        let parent_id = match split_session_id(&conn.id) {
+            (parent, Some(_)) => Some(parent.to_string()),
+            _ => None,
+        };
         ConnectionView {
             id: conn.id,
+            parent_id,
             label: conn.label,
             host: conn.host,
             port: conn.port,
             database: conn.database,
             user: conn.user,
             ssl: conn.ssl,
+            ssl_verify: conn.ssl_verify,
+            ssl_ca_path: conn.ssl_ca_path,
             ssh_enabled: conn.ssh_enabled,
             ssh_host: conn.ssh_host,
             ssh_port: conn.ssh_port,
@@ -3161,6 +3311,28 @@ async fn table_edit_metadata(
     })
 }
 
+/// Tells the user when a sort or filter does not suit the column, instead of a generic failure.
+/// Neither the value nor PostgreSQL's message, which repeats it, is included.
+fn browse_error(error: CoreError) -> ApplicationError {
+    let code = match &error {
+        CoreError::Postgres(error) => error.code().map(|code| code.code().to_owned()),
+        _ => None,
+    };
+    match code.as_deref() {
+        // undefined_function: `json` has no `=`, `point` cannot be ordered.
+        Some("42883") => ApplicationError::InvalidInput(Validation::new(
+            "validation.columnTypeDoesNotSupportThis",
+            "This column's type does not support this filter or sort",
+        )),
+        // data_exception: the text is not a valid integer, date, boolean and so on.
+        Some(code) if code.starts_with("22") => ApplicationError::InvalidInput(Validation::new(
+            "validation.filterValueDoesNotMatch",
+            "The filter value does not match the column's type",
+        )),
+        _ => error.into(),
+    }
+}
+
 fn validate_table_name(schema: &str, table: &str) -> Result<()> {
     validate_schema_object_name(schema, "Schema")?;
     validate_schema_object_name(table, "Table")
@@ -3397,6 +3569,8 @@ impl ConnectionInput {
             database: self.database,
             user: self.user,
             ssl: self.ssl,
+            ssl_verify: self.ssl_verify,
+            ssl_ca_path: self.ssl_ca_path,
             ssh_enabled: self.ssh_enabled,
             ssh_host: self.ssh_host,
             ssh_port: self.ssh_port,
@@ -3414,6 +3588,12 @@ impl ConnectionInput {
 }
 
 fn validate_input(input: &ConnectionInput) -> Result<()> {
+    // A database session is derived from a saved connection and is never saved itself.
+    if let Some(id) = &input.id {
+        if split_session_id(id).1.is_some() {
+            return Err(ApplicationError::ConnectionNotFound(id.clone()));
+        }
+    }
     let draft = DbConnectionDraft {
         label: input.label.clone(),
         host: input.host.clone(),
@@ -3422,6 +3602,14 @@ fn validate_input(input: &ConnectionInput) -> Result<()> {
         user: input.user.clone(),
         ssl: input.ssl,
     };
+    if let Some(path) = &input.ssl_ca_path {
+        if !std::path::Path::new(path).is_absolute() {
+            return Err(ApplicationError::InvalidConnection(Validation::new(
+                "validation.caPathAbsolute",
+                "The CA certificate path must be absolute",
+            )));
+        }
+    }
     let errors = validate_connection(&draft);
     if errors.is_empty() {
         Ok(())
@@ -3494,6 +3682,8 @@ mod tests {
             database: "draco".to_string(),
             user: "postgres".to_string(),
             ssl: false,
+            ssl_verify: false,
+            ssl_ca_path: None,
             ssh_enabled: false,
             ssh_host: None,
             ssh_port: None,

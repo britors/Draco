@@ -5,7 +5,7 @@ artefato oficial é o app **Tauri 2**.
 
 - Repositório: <https://github.com/britors/Draco>
 - Identificador desktop: `br.com.dracodb.Draco`
-- Versão do workspace: `2.3.0`
+- Versão do workspace: `2.3.1`
 - Licença: GPL-3.0-or-later
 - Binário oficial: `target/release/draco`
 
@@ -13,7 +13,8 @@ artefato oficial é o app **Tauri 2**.
 
 - Rust 2021, Tauri 2 + WebKitGTK 4.1 no shell oficial.
 - `tokio-postgres` + `deadpool-postgres` para conexões e pool (máximo de 5
-  conexões por driver); TLS via `rustls`.
+  conexões por driver); TLS via `rustls`, com verificação
+  de certificado e host opcional por conexão (`ssl_verify`, `ssl_ca_path`).
 - Túnel SSH e jump host em processo via `russh`; não chamar o executável `ssh`.
 - Frontend oficial em HTML/CSS/JavaScript local, sem framework, bundler, CDN ou
   dependência de rede em runtime. Os fontes servidos pelo Tauri estão
@@ -57,8 +58,11 @@ A bridge registrada em `src-tauri/src/main.rs` oferece:
   `.pgpass`/`pg_service.conf` (senhas só no keyring, cada conexão testada antes de salvar), incluindo SSH/jump host, ambiente (desenvolvimento/homologação/
   produção, com marcação visual) e modo somente leitura
   (`default_transaction_read_only`); escrita em produção pede o nome da conexão;
-- Explorer lazy de schemas, tabelas, views, funções, procedures, sequences e
-  triggers, mais busca global;
+- Explorer com todos os bancos em que a role tem `CONNECT` (cada um abre uma sessão própria,
+  `<conexão>::<banco>`) numa árvore única e lazy: conexão, banco, schema, grupos com contagem
+  (tabelas, views, funções, procedures, triggers e sequences) e objetos, mais busca global. O
+  detalhe da tabela abre ao lado da árvore. Os dados dela são ordenados e filtrados no servidor. As ações de cada linha ficam no menu de contexto
+  (botão direito, `⋯` ou `Shift+F10`), definido em `explorer-navigation.js`;
 - Editor SQL com abas, seleção/buffer completo, execução de query ou script,
   `EXPLAIN` sem `ANALYZE`, cancelamento por `operationId`, highlighting local e
   autocomplete obtido do schema; a modal `Review with AI` envia a seleção ou o
@@ -125,20 +129,23 @@ Antes de ampliar uma superfície, conferir o contrato em
 `draco-core/src/store.rs` usa `directories::ProjectDirs` e arquivos TOML no
 diretório de configuração XDG. Os arquivos atuais cobrem conexões, histórico,
 snippets, preferências e estado do Assistente (`ai-settings.toml`,
-`ai-history.toml`, `ai-usage.toml`). O histórico de IA é separado por ID de
+`ai-history.toml`, `ai-usage.toml`). A gravação é atômica (temporário + rename); um arquivo
+danificado ganha uma cópia `.damaged`, e conexões e snippets nunca são sobrescritos nesse caso. O histórico de IA é separado por ID de
 conexão e o limite diário usa dias UTC.
 
 `Application` mantém drivers vivos por ID de conexão e clona o handle do
 driver antes de queries longas para não segurar o mutex do manager durante todo
 o I/O. Queries, scripts, `EXPLAIN`, backup e restore podem registrar um
 `operationId`; o registro deve ser removido ao concluir, falhar ou cancelar.
-Cancelamento de query é direcionado ao PID do backend da operação, evitando
+Cancelamento de query usa o `CancelToken` da sessão da operação, fora do pool, evitando
 cancelar outra query concorrente da mesma conexão.
 
 ## Regras do frontend oficial
 
 - Alterar primeiro os tokens em `frontend/dist/styles.css`; temas claro/escuro
-  e as cinco cores de destaque dependem deles.
+  e as cinco cores de destaque dependem deles. Nenhuma regra usa cor fixa.
+- A barra superior mostra a conexão do que está na tela; cada aba SQL guarda a
+  própria conexão e a seleção da árvore nunca muda onde ela executa.
 - Manter estados explícitos de loading, vazio, sucesso e erro, navegação por
   teclado e foco visível.
 - O frontend usa o global Tauri (`window.__TAURI__`) e somente comandos
@@ -147,6 +154,10 @@ cancelar outra query concorrente da mesma conexão.
   backend: checagem de atualização e provedores do Assistente. O provedor compatível
   com OpenAI tem destino escolhido pelo usuário: `https://`, ou `http://` só no loopback,
   sem seguir redirecionamentos (`assistant::normalize_base_url`).
+- "Executar consulta" roda a seleção ou o comando sob o cursor (`sql-statement.js`). A divisão em
+  comandos fica em `splitSqlStatements` e nunca pode separar um trecho interno de um comando
+  (aspas, `$$`, parênteses, `BEGIN ATOMIC`), porque ele rodaria sozinho.
+- Avisos do servidor (`NOTICE`) são guardados por sessão do pool em `postgres/notices.rs`.
 - Módulos testáveis isoladamente vivem em arquivos como `sql-highlight.js`,
   `sql-autocomplete.js`, `virtual-list.js` e `result-export.js`.
 
@@ -197,7 +208,7 @@ uma configuração XDG temporária (passou contra PostgreSQL 18.6 em 03/10/2026)
 A decisão de remover o frontend GTK e o plano de rollback estão em
 `docs/architecture/adr-0003-gtk-removal.md`.
 
-O workspace, o RPM/OBS e o AppStream estão em `2.3.0`. Releases devem usar uma
+O workspace, o RPM/OBS e o AppStream estão em `2.3.1`. Releases devem usar uma
 tag imutável; nunca reutilizar uma tag nem gerar o tarball de um branch mutável.
 
 ## Documentação que acompanha mudanças

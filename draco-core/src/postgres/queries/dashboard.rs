@@ -35,6 +35,47 @@ pub struct TopTable {
     pub n_live_tup: Option<i64>,
 }
 
+/// Counters the dashboard samples every few seconds: one light query, without table sizes.
+/// The states belong to the current database; `server_conn` and `max_conn` to the whole server.
+#[derive(Debug, Clone, Serialize, Default)]
+pub struct DashboardActivity {
+    pub commits: i64,
+    pub rollbacks: i64,
+    pub active_conn: i64,
+    pub idle_conn: i64,
+    pub idle_in_tx_conn: i64,
+    pub server_conn: i64,
+    pub max_conn: i64,
+}
+
+pub async fn get_dashboard_activity(driver: &PostgresDriver) -> Result<DashboardActivity> {
+    let rows = driver
+        .query(
+            "SELECT d.xact_commit AS commits, d.xact_rollback AS rollbacks, a.active, a.idle, \
+                    a.idle_in_tx, a.server, current_setting('max_connections')::bigint AS max_conn \
+             FROM pg_stat_database d, \
+                  (SELECT count(*) FILTER (WHERE datname = current_database() AND state = 'active') AS active, \
+                          count(*) FILTER (WHERE datname = current_database() AND state = 'idle') AS idle, \
+                          count(*) FILTER (WHERE datname = current_database() AND state LIKE 'idle in transaction%') AS idle_in_tx, \
+                          count(*) FILTER (WHERE backend_type = 'client backend') AS server \
+                   FROM pg_stat_activity) a \
+             WHERE d.datname = current_database()",
+            &[],
+        )
+        .await?;
+    let row = rows.first();
+    let value = |name: &str| row.map(|r| get_i64(r, name)).unwrap_or(0);
+    Ok(DashboardActivity {
+        commits: value("commits"),
+        rollbacks: value("rollbacks"),
+        active_conn: value("active"),
+        idle_conn: value("idle"),
+        idle_in_tx_conn: value("idle_in_tx"),
+        server_conn: value("server"),
+        max_conn: value("max_conn"),
+    })
+}
+
 pub async fn get_dashboard(driver: &PostgresDriver) -> Result<DashboardData> {
     let server = driver
         .query(

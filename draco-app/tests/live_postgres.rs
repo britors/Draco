@@ -43,6 +43,8 @@ fn live_input(id: &str, label: &str, read_only: bool) -> ConnectionInput {
         database: env("DRACO_TEST_DB"),
         user: env("DRACO_TEST_USER"),
         ssl: false,
+        ssl_verify: false,
+        ssl_ca_path: None,
         ssh_enabled: false,
         ssh_host: None,
         ssh_port: None,
@@ -216,6 +218,11 @@ async fn application_boundary_reaches_postgres_for_tauri_views() {
             .expect("list functions, sequences and triggers");
         let dashboard = app.dashboard(&id).await.expect("load dashboard");
         assert!(!dashboard.dashboard.is_null());
+        let before = app.dashboard_activity(&id).await.expect("sample activity");
+        assert!(before.max_conn > 0 && before.server_conn >= 1);
+        assert!(before.active_conn >= 1, "the sampling session is active");
+        let after = app.dashboard_activity(&id).await.expect("sample again");
+        assert!(after.commits >= before.commits);
         let result = app
             .execute_query(&id, "SELECT 1 AS one")
             .await
@@ -590,5 +597,383 @@ async fn table_import_is_transactional() {
             removed.expect("remove metadata");
         }
         Err(payload) => std::panic::resume_unwind(payload),
+    }
+}
+
+#[tokio::test]
+#[ignore]
+async fn other_databases_open_as_sessions_of_the_same_connection() {
+    let password = secrets::get_password(&env("DRACO_TEST_CONN_ID"))
+        .await
+        .expect("source password available in Secret Service");
+    let id = format!("draco-live-databases-{}", std::process::id());
+    let database = format!("draco_live_db_{}", std::process::id());
+    let app = Application::new();
+    let scenario = AssertUnwindSafe(async {
+        app.save_connection_with_secrets(
+            live_input(&id, "Live databases", false),
+            Some(&password),
+            None,
+            None,
+        )
+        .await
+        .expect("save connection");
+        app.connect(&id, &password, 30_000, None, None)
+            .await
+            .expect("connect");
+        app.execute_query(&id, &format!("CREATE DATABASE {database}"))
+            .await
+            .expect("create the second database");
+
+        let databases = app.list_databases(&id).await.expect("list databases");
+        assert!(databases.iter().all(|view| view.name != "template0"));
+        let current = databases.iter().find(|view| view.current).unwrap();
+        assert_eq!(
+            (&current.name, &current.session_id),
+            (&env("DRACO_TEST_DB"), &id)
+        );
+        assert!(databases.iter().any(|view| view.name == database));
+
+        let session = app.open_database(&id, &database).await.expect("open");
+        assert_eq!(session.parent_id.as_deref(), Some(id.as_str()));
+        assert_eq!(session.label, format!("Live databases / {database}"));
+        let row = app
+            .execute_query(&session.id, "SELECT current_database()::text AS name")
+            .await
+            .expect("query the other database");
+        assert_eq!(row.rows[0]["name"], database.as_str());
+        app.execute_script(&session.id, "CREATE SCHEMA only_here")
+            .await
+            .expect("write in the other database");
+        let has_schema = |schemas: Vec<draco_app::SchemaView>| {
+            schemas.iter().any(|schema| schema.name == "only_here")
+        };
+        assert!(has_schema(app.list_schemas(&session.id).await.unwrap()));
+        assert!(!has_schema(app.list_schemas(&id).await.unwrap()));
+        let listed = app.list_connections().await.unwrap();
+        assert!(listed.iter().any(|view| view.id == session.id));
+
+        // A session is never saved or deleted as a connection, and an unknown database is refused.
+        assert!(app
+            .save_connection(live_input(&session.id, "x", false))
+            .await
+            .is_err());
+        assert!(app.delete_connection(&session.id).await.is_err());
+        assert!(app.open_database(&id, "draco_missing").await.is_err());
+
+        app.disconnect(&session.id)
+            .await
+            .expect("close the session");
+        assert!(app.list_schemas(&session.id).await.is_err());
+        assert!(app.list_schemas(&id).await.is_ok());
+        app.open_database(&id, &database).await.expect("reopen");
+        app.disconnect(&id).await.expect("close the connection");
+        assert!(app.list_schemas(&session.id).await.is_err());
+    })
+    .catch_unwind()
+    .await;
+
+    let _ = app.connect(&id, &password, 30_000, None, None).await;
+    let dropped = app
+        .execute_query(
+            &id,
+            &format!("DROP DATABASE IF EXISTS {database} WITH (FORCE)"),
+        )
+        .await;
+    let removed = app.delete_connection(&id).await;
+    if let Err(panic) = scenario {
+        std::panic::resume_unwind(panic);
+    }
+    dropped.expect("drop the second database");
+    removed.expect("remove the temporary connection");
+}
+
+#[tokio::test]
+#[ignore]
+async fn table_data_is_sorted_and_filtered_by_the_server() {
+    use draco_app::{BrowseFilter, BrowseOperator, BrowseSort, BrowseTableView};
+    let password = secrets::get_password(&env("DRACO_TEST_CONN_ID"))
+        .await
+        .expect("source password available in Secret Service");
+    let id = format!("draco-live-browse-{}", std::process::id());
+    let schema = format!("draco_live_browse_{}", std::process::id());
+    let app = Application::new();
+    let scenario = AssertUnwindSafe(async {
+        app.save_connection(live_input(&id, "Live browse", false))
+            .await
+            .expect("save connection");
+        app.connect(&id, &password, 30_000, None, None)
+            .await
+            .expect("connect");
+        app.execute_script(
+            &id,
+            &format!(
+                "CREATE SCHEMA {schema}; CREATE TYPE {schema}.mood AS ENUM ('sad', 'happy'); \
+                 CREATE TABLE {schema}.items (id integer PRIMARY KEY, \"Nome Completo\" varchar(8), \
+                     price numeric(8,2), day date, mood {schema}.mood, extra json); \
+                 INSERT INTO {schema}.items SELECT g, 'Item ' || g % 3, g / 2.0, DATE '2026-01-01' + g, \
+                     CASE WHEN g % 2 = 0 THEN 'sad' ELSE 'happy' END::{schema}.mood, '{{}}' \
+                 FROM generate_series(1, 30) g; \
+                 INSERT INTO {schema}.items VALUES (31, '50%_off', NULL, NULL, NULL, NULL); \
+                 CREATE TABLE {schema}.keyless AS SELECT g AS n, 1 AS same FROM generate_series(1, 30) g; \
+                 CREATE VIEW {schema}.items_view AS SELECT * FROM {schema}.items; \
+                 CREATE INDEX items_day ON {schema}.items (day); \
+                 CREATE TABLE {schema}.ref_a (item integer REFERENCES {schema}.items); \
+                 CREATE TABLE {schema}.ref_b (item integer REFERENCES {schema}.items)"
+            ),
+        )
+        .await
+        .expect("create the fixture");
+
+        // Foreign keys of other tables point at the primary key index and must not repeat it.
+        let detail = app.table_detail(&id, &schema, "items").await.expect("detail").detail;
+        let indexes: Vec<_> = detail["indexes"]
+            .as_array()
+            .expect("indexes")
+            .iter()
+            .map(|index| (index["name"].clone(), index["constraint_name"].clone()))
+            .collect();
+        assert_eq!(
+            indexes,
+            [("items_pkey".into(), "items_pkey".into()), ("items_day".into(), serde_json::Value::Null)]
+        );
+
+        let browse = |table: &'static str, offset, limit, sort: Option<(&str, bool)>, filters: Vec<(&str, BrowseOperator, &str)>| {
+            let sort = sort.map(|(column, descending)| BrowseSort { column: column.into(), descending });
+            let filters = filters
+                .into_iter()
+                .map(|(column, operator, value)| BrowseFilter { column: column.into(), operator, value: value.into() })
+                .collect();
+            let (app, id, schema) = (&app, &id, &schema);
+            async move { app.browse_table_data(id, schema, table, offset, limit, sort, filters).await }
+        };
+        let ids = |view: &BrowseTableView, column: &str| {
+            view.rows.iter().map(|row| row[column].parse::<i64>().unwrap()).collect::<Vec<_>>()
+        };
+        use BrowseOperator::*;
+
+        let first = browse("items", 0, 3, Some(("price", false)), vec![]).await.unwrap();
+        assert_eq!(ids(&first, "id"), [1, 2, 3]);
+        assert_eq!(first.total, 31);
+        assert_eq!(first.column_types[1..4], ["character varying(8)", "numeric(8,2)", "date"]);
+
+        // Ten rows share each name: the key keeps every row on exactly one page.
+        let mut seen = Vec::new();
+        for page in 0..4 {
+            seen.extend(ids(&browse("items", page * 10, 10, Some(("Nome Completo", true)), vec![]).await.unwrap(), "id"));
+        }
+        seen.sort_unstable();
+        assert_eq!(seen, (1..=31).collect::<Vec<_>>());
+        let mut seen = Vec::new();
+        for page in 0..3 {
+            seen.extend(ids(&browse("keyless", page * 10, 10, Some(("same", false)), vec![]).await.unwrap(), "n"));
+        }
+        seen.sort_unstable();
+        assert_eq!(seen, (1..=30).collect::<Vec<_>>());
+
+        for (filters, expected) in [
+            (vec![("id", Equals, "7")], 1),
+            (vec![("id", GreaterThan, "9"), ("id", LessThan, "12")], 2),
+            (vec![("day", LessThan, "2026-01-04")], 2),
+            (vec![("mood", Equals, "happy")], 15),
+            (vec![("price", IsNull, "")], 1),
+            (vec![("price", IsNotNull, "")], 30),
+            (vec![("Nome Completo", Contains, "ITEM 1")], 10),
+            // LIKE wildcards are plain text, and a value longer than the column is not cut.
+            (vec![("Nome Completo", Contains, "%_")], 1),
+            (vec![("Nome Completo", Equals, "50%_off and more")], 0),
+            (vec![("Nome Completo", Equals, "' OR 1=1 --")], 0),
+        ] {
+            let view = browse("items_view", 0, 200, None, filters.clone()).await.unwrap();
+            assert_eq!((view.total, view.rows.len()), (expected, expected as usize), "{filters:?}");
+        }
+
+        for (sort, filters, key) in [
+            (None, vec![("id", Equals, "abc")], "validation.filterValueDoesNotMatch"),
+            (None, vec![("mood", Equals, "angry")], "validation.filterValueDoesNotMatch"),
+            (None, vec![("extra", Equals, "{}")], "validation.columnTypeDoesNotSupportThis"),
+            (Some(("extra", false)), vec![], "validation.columnTypeDoesNotSupportThis"),
+            (Some(("id; DROP TABLE items", false)), vec![], "validation.columnDoesNotBelongToThe"),
+        ] {
+            match browse("items", 0, 10, sort, filters).await {
+                Err(ApplicationError::InvalidInput(validation)) => assert_eq!(validation.key, key),
+                other => panic!("expected {key}, got {other:?}"),
+            }
+        }
+    })
+    .catch_unwind()
+    .await;
+
+    let cleanup = app
+        .execute_query(&id, &format!("DROP SCHEMA IF EXISTS {schema} CASCADE"))
+        .await;
+    let _ = app.disconnect(&id).await;
+    let removed = app.delete_connection(&id).await;
+    if let Err(panic) = scenario {
+        std::panic::resume_unwind(panic);
+    }
+    cleanup.expect("drop the fixture");
+    removed.expect("remove the temporary connection");
+}
+
+#[tokio::test]
+#[ignore]
+async fn editor_results_carry_column_types_and_server_notices() {
+    let password = secrets::get_password(&env("DRACO_TEST_CONN_ID"))
+        .await
+        .expect("source password available in Secret Service");
+    let id = format!("draco-live-notices-{}", std::process::id());
+    let app = Application::new();
+    let scenario = AssertUnwindSafe(async {
+        app.save_connection(live_input(&id, "Live notices", false))
+            .await
+            .expect("save connection");
+        app.connect(&id, &password, 30_000, None, None)
+            .await
+            .expect("connect");
+        let typed = app
+            .execute_query(
+                &id,
+                "SELECT 1 AS a, 2::numeric(8,2) AS b, ARRAY['x'] AS c, now() AS d WHERE false",
+            )
+            .await
+            .expect("typed query");
+        assert_eq!(
+            typed.column_types,
+            ["integer", "numeric", "text[]", "timestamp with time zone"]
+        );
+        assert!(typed.notices.is_empty());
+
+        let raise = |text: &str| {
+            format!(
+                "DO $$ BEGIN RAISE NOTICE '{text}' USING HINT = 'dica'; RAISE WARNING 'w'; END $$"
+            )
+        };
+        // Sessions running at the same time never mix their messages.
+        let (first, second) = (raise("first"), raise("second"));
+        let (first, second) = tokio::join!(
+            app.execute_query(&id, &first),
+            app.execute_script(&id, &second)
+        );
+        for (result, text) in [(first, "first"), (second, "second")] {
+            let notices = result.expect("notices").notices;
+            assert_eq!(notices.len(), 2, "{notices:?}");
+            assert_eq!(notices[0].message, text);
+            assert_eq!(notices[0].hint.as_deref(), Some("dica"));
+        }
+        let quiet = app.execute_query(&id, "SELECT 1").await.expect("quiet");
+        assert!(quiet.notices.is_empty(), "an earlier message came back");
+        let flood = app
+            .execute_query(
+                &id,
+                "DO $$ BEGIN FOR i IN 1..2000 LOOP RAISE NOTICE '%', i; END LOOP; END $$",
+            )
+            .await
+            .expect("flood");
+        assert_eq!(flood.notices.len(), 500);
+    })
+    .catch_unwind()
+    .await;
+    let _ = app.delete_connection(&id).await;
+    if let Err(panic) = scenario {
+        std::panic::resume_unwind(panic);
+    }
+}
+
+#[tokio::test]
+#[ignore]
+async fn table_sql_recreates_the_table_and_sessions_are_terminated() {
+    let password = secrets::get_password(&env("DRACO_TEST_CONN_ID"))
+        .await
+        .expect("source password available in Secret Service");
+    let id = format!("draco-live-ddl-{}", std::process::id());
+    let locked = format!("draco-live-ddl-ro-{}", std::process::id());
+    let schema = format!("draco_live_ddl_{}", std::process::id());
+    let app = Application::new();
+    let scenario = AssertUnwindSafe(async {
+        for (id, read_only) in [(&id, false), (&locked, true)] {
+            app.save_connection(live_input(id, "Live DDL", read_only))
+                .await
+                .expect("save connection");
+            app.connect(id, &password, 30_000, None, None)
+                .await
+                .expect("connect");
+        }
+        app.execute_script(
+            &id,
+            &format!(
+                "CREATE SCHEMA {schema}; SET search_path = {schema}; \
+                 CREATE TABLE base (note text); \
+                 CREATE UNLOGGED TABLE \"Order\" (id int GENERATED ALWAYS AS IDENTITY PRIMARY KEY, \
+                     qty int NOT NULL DEFAULT 1 CHECK (qty > 0), twice int GENERATED ALWAYS AS (qty * 2) STORED) INHERITS (base); \
+                 CREATE INDEX order_qty ON \"Order\" (qty DESC) WHERE qty > 5; \
+                 COMMENT ON TABLE \"Order\" IS 'it''s'; COMMENT ON COLUMN \"Order\".qty IS 'how many'; \
+                 CREATE TABLE logs (id int, day date, PRIMARY KEY (id, day)) PARTITION BY RANGE (day); \
+                 CREATE INDEX ON logs (day); \
+                 CREATE TABLE logs_26 PARTITION OF logs FOR VALUES FROM ('2026-01-01') TO ('2027-01-01'); \
+                 CREATE INDEX logs_26_id ON logs_26 (id); \
+                 CREATE MATERIALIZED VIEW counted AS SELECT count(*) AS n FROM logs; RESET search_path;"
+            ),
+        )
+        .await
+        .expect("fixture");
+        let ddl = async |table: &str| app.table_detail(&id, &schema, table).await.expect("detail").ddl;
+        for table in ["Order", "logs_26"] {
+            let before = ddl(table).await;
+            app.execute_script(&id, &format!("DROP TABLE {schema}.\"{table}\"; {before}"))
+                .await
+                .unwrap_or_else(|error| panic!("{error}: {before}"));
+            assert_eq!(ddl(table).await, before);
+        }
+        let order = ddl("Order").await;
+        for part in ["UNLOGGED", "INHERITS", "IDENTITY", "STORED", "WHERE (qty > 5)", "'it''s'", "how many"] {
+            assert!(order.contains(part), "{part}: {order}");
+        }
+        let partition = ddl("logs_26").await;
+        assert!(partition.contains("PARTITION OF") && partition.contains("logs_26_id"));
+        assert_eq!(partition.matches("CREATE INDEX").count(), 1, "{partition}");
+        assert!(ddl("counted").await.starts_with("CREATE MATERIALIZED VIEW"));
+
+        // A session of the other connection waits, is found and is closed.
+        let waiting = app.execute_query(&locked, "SELECT pg_sleep(20) /* draco victim */");
+        let closing = async {
+            for _ in 0..50 {
+                tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+                let admin = app.admin(&id).await.expect("admin");
+                let found = admin.activity.as_array().and_then(|rows| {
+                    rows.iter()
+                        .find(|row| {
+                            row["state"] == "active"
+                                && row["query"].as_str().is_some_and(|sql| sql.contains("draco victim"))
+                        })
+                        .cloned()
+                });
+                if let Some(row) = found {
+                    let pid = row["pid"].as_i64().expect("pid") as i32;
+                    let start = row["backend_start"].as_str().expect("start").to_string();
+                    assert!(matches!(
+                        app.terminate_session(&locked, pid, &start).await,
+                        Err(draco_app::ApplicationError::ReadOnly(_))
+                    ));
+                    assert!(app.terminate_session(&id, pid, "1.5").await.is_err());
+                    app.terminate_session(&id, pid, &start).await.expect("terminate");
+                    return;
+                }
+            }
+            panic!("the waiting session was not listed");
+        };
+        let (waited, ()) = tokio::join!(waiting, closing);
+        assert!(waited.is_err(), "the closed session kept running");
+        app.execute_query(&locked, "SELECT 1").await.expect("the pool opens another session");
+    })
+    .catch_unwind()
+    .await;
+    let _ = app
+        .execute_script(&id, &format!("DROP SCHEMA IF EXISTS {schema} CASCADE"))
+        .await;
+    let _ = app.delete_connection(&id).await;
+    let _ = app.delete_connection(&locked).await;
+    if let Err(panic) = scenario {
+        std::panic::resume_unwind(panic);
     }
 }

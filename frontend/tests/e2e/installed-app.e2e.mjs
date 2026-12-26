@@ -69,15 +69,7 @@ test('installed app connects, browses the schema, runs queries and inspects a ta
   });
 
   await t.test('loads schemas in the Explorer', async () => {
-    await session.click('[data-view="explorer"]');
-    await session.waitFor('the Explorer connection', `
-      const [label] = arguments;
-      const item = [...document.querySelectorAll('#explorer-connections button')]
-        .find((button) => button.textContent.includes(label));
-      if (!item) return false;
-      item.click();
-      return true;
-    `, CONNECTION_LABEL);
+    // Connecting opens the database in the tree, which stays beside every screen.
     const schemas = await session.waitFor('the schema tree', `
       const tree = document.getElementById('explorer-tree');
       const text = tree?.textContent || '';
@@ -135,16 +127,14 @@ test('installed app connects, browses the schema, runs queries and inspects a ta
   });
 
   await t.test('opens the table detail from the Explorer', async () => {
-    await session.click('[data-view="explorer"]');
-    // Reopening the connection reloads the schema list, which now includes the fixture.
-    await session.waitFor('the Explorer connection', `
-      const [label] = arguments;
-      const item = [...document.querySelectorAll('#explorer-connections button')]
-        .find((button) => button.textContent === label);
-      if (!item) return false;
-      item.click();
-      return true;
-    `, CONNECTION_LABEL);
+    // Refreshing the current database reloads the schema list, which now includes the fixture.
+    await session.waitFor('the database menu', `
+      const row = document.querySelector('#explorer-tree .explorer-database .tree-item[aria-current="true"]')?.parentElement;
+      if (!row) return false;
+      row.querySelector('.tree-menu-button').click();
+      return document.querySelectorAll('.context-menu .context-menu-item').length > 2;
+    `);
+    await session.run(`document.querySelectorAll('.context-menu .context-menu-item')[2].click();`);
     await session.waitFor('the fixture schema', `
       const button = document.querySelector('.tree-group[data-schema="' + arguments[0] + '"] > .tree-item');
       if (!button) return false;
@@ -161,7 +151,7 @@ test('installed app connects, browses the schema, runs queries and inspects a ta
       return true;
     `, FIXTURE_SCHEMA, FIXTURE_TABLE);
     const detail = await session.waitFor('the table detail', `
-      if (document.getElementById('view-table-detail').hidden) return null;
+      if (document.getElementById('detail-panel').hidden) return null;
       const text = document.getElementById('detail-content').textContent;
       return text.includes('CREATE TABLE') ? text : null;
     `);

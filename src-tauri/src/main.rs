@@ -1,24 +1,30 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
+mod sql_files;
+
+use sql_files::{SqlFileView, SqlFiles};
 use std::path::{Component, Path, PathBuf};
+use std::sync::Arc;
 use std::{fs, io};
 
 use draco_app::{
     AdminView, AlterTableInput, AlterTablePreviewView, Application, ApplicationError,
-    AssistantMessageView, AssistantReplyView, BackupFormat, BackupOptionsInput, BrowseTableView,
-    CompletionDataView, ConnectionImportPreviewView, ConnectionImportResultView,
-    ConnectionImportSource, ConnectionInput, ConnectionView, CreateRoleInput, CreateTableInput,
-    CronJobInput, CronJobRunView, CronJobsView, DashboardView, DeleteTableRowInput, ErdView,
-    ExtensionsView, FileAuthorizationPurpose, FinishedOperation, FunctionDefinitionView,
-    GithubBranch, GithubConnection, GithubPullRequest, GithubRepository, GithubSettings, Health,
-    HistoryView, InsertTableRowInput, OperationOutcome, ParsedConnectionUrlView, PreferencesView,
-    QueryResult, QueryStatsView, ReplicationStatus, RestoreOptionsInput, RoleView, SchemaDiffInput,
-    SchemaDiffView, SchemaObjectView, SchemaView, SearchResultView, SnippetInput, SnippetView,
-    TableDetailView, TableImportFileView, TableImportInput, TableImportPreviewView,
-    TableImportResultView, TableImportSourceInput, TableMaintenanceOperation, TableView,
-    ToolResultView, TriggerInput, UpdateRoleInput, UpdateStatusView, UpdateTableCellInput,
+    AssistantMessageView, AssistantReplyView, BackupFormat, BackupOptionsInput, BrowseFilter,
+    BrowseSort, BrowseTableView, CompletionDataView, ConnectionImportPreviewView,
+    ConnectionImportResultView, ConnectionImportSource, ConnectionInput, ConnectionView,
+    CreateRoleInput, CreateTableInput, CronJobInput, CronJobRunView, CronJobsView, DashboardView,
+    DatabaseView, DeleteTableRowInput, ErdView, ExtensionsView, FileAuthorizationPurpose,
+    FinishedOperation, FunctionDefinitionView, GithubBranch, GithubConnection, GithubPullRequest,
+    GithubRepository, GithubSettings, Health, HistoryView, InsertTableRowInput, OperationOutcome,
+    ParsedConnectionUrlView, PreferencesView, QueryResult, QueryStatsView, ReplicationStatus,
+    RestoreOptionsInput, RoleView, SchemaDiffInput, SchemaDiffView, SchemaObjectView, SchemaView,
+    SearchResultView, SnippetInput, SnippetView, TableDetailView, TableImportFileView,
+    TableImportInput, TableImportPreviewView, TableImportResultView, TableImportSourceInput,
+    TableMaintenanceOperation, TableView, ToolResultView, TriggerInput, UpdateRoleInput,
+    UpdateStatusView, UpdateTableCellInput,
 };
 use draco_core::assistant::{Provider, Settings};
+use draco_core::postgres::queries::DashboardActivity;
 use serde::{Deserialize, Serialize};
 use tauri::{Manager, State};
 use tauri_plugin_notification::NotificationExt;
@@ -35,6 +41,67 @@ struct CommandError {
     #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     params: std::collections::BTreeMap<&'static str, String>,
     message: String,
+}
+
+/// Error of a command that opens a connection: says why it failed. What PostgreSQL reported goes in
+/// `detail`; every other reason is a fixed message, without driver, path or credential details.
+fn connection_error(error: ApplicationError) -> CommandError {
+    use draco_core::error::ConnectionFailure;
+    let failure = match &error {
+        ApplicationError::Core(core) if !core.is_certificate_rejected() && !core.is_pool_busy() => {
+            core.connection_failure()
+        }
+        _ => None,
+    };
+    let Some(failure) = failure else {
+        return error.into();
+    };
+    let mut params = std::collections::BTreeMap::new();
+    let (key, message) = match failure {
+        ConnectionFailure::Server(detail) => {
+            params.insert("detail", detail);
+            ("error.connect.server", "PostgreSQL refused the connection")
+        }
+        ConnectionFailure::Refused => (
+            "error.connect.refused",
+            "Nothing answers on this host and port",
+        ),
+        ConnectionFailure::HostNotFound => ("error.connect.hostNotFound", "The host was not found"),
+        ConnectionFailure::TimedOut => (
+            "error.connect.timedOut",
+            "The server did not answer in time",
+        ),
+        ConnectionFailure::Unreachable => (
+            "error.connect.unreachable",
+            "The network cannot reach the host",
+        ),
+        ConnectionFailure::TlsUnsupported => (
+            "error.connect.tlsUnsupported",
+            "The server does not accept TLS",
+        ),
+        ConnectionFailure::Closed => ("error.connect.closed", "The server closed the connection"),
+        ConnectionFailure::SshAuthentication => (
+            "error.connect.sshAuthentication",
+            "The SSH server refused the credentials",
+        ),
+        ConnectionFailure::SshHostKey => {
+            ("error.connect.sshHostKey", "The SSH host key was refused")
+        }
+        ConnectionFailure::SshKeyFile => {
+            ("error.connect.sshKeyFile", "The SSH key could not be used")
+        }
+        ConnectionFailure::Ssh => ("error.connect.ssh", "The SSH tunnel could not be opened"),
+        ConnectionFailure::SecretStore => (
+            "error.connect.secretStore",
+            "The password store did not answer",
+        ),
+    };
+    CommandError {
+        code: "connection_failed",
+        key: Some(key),
+        params,
+        message: message.to_string(),
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -101,6 +168,30 @@ impl From<ApplicationError> for CommandError {
                     params: std::collections::BTreeMap::new(),
                     message: error.detailed_message(),
                 },
+                _ if error.is_certificate_rejected() => Self {
+                    code: "certificate_rejected",
+                    key: Some("error.certificate_rejected"),
+                    params: std::collections::BTreeMap::new(),
+                    message: "The server certificate was refused".to_string(),
+                },
+                draco_core::error::CoreError::CaCertificates => Self {
+                    code: "ca_certificates",
+                    key: Some("error.ca_certificates"),
+                    params: std::collections::BTreeMap::new(),
+                    message: error.to_string(),
+                },
+                _ if error.is_pool_busy() => Self {
+                    code: "connection_busy",
+                    key: Some("error.connection_busy"),
+                    params: std::collections::BTreeMap::new(),
+                    message: "Every session of this connection is busy".to_string(),
+                },
+                draco_core::error::CoreError::DamagedFile(file) => Self {
+                    code: "storage_damaged",
+                    key: Some("error.storage_damaged"),
+                    params: [("file", file.to_string())].into_iter().collect(),
+                    message: error.to_string(),
+                },
                 _ => Self {
                     code: "backend_error",
                     key: Some("error.operation_error"),
@@ -141,7 +232,7 @@ async fn check_for_updates(
 async fn list_connections(
     state: State<'_, Application>,
 ) -> Result<Vec<ConnectionView>, CommandError> {
-    Ok(state.list_connections().await)
+    Ok(state.list_connections().await?)
 }
 
 #[tauri::command]
@@ -185,7 +276,7 @@ async fn test_connection(
             jump_password.as_deref().filter(|value| !value.is_empty()),
         )
         .await
-        .map_err(Into::into)
+        .map_err(connection_error)
 }
 
 #[tauri::command]
@@ -262,7 +353,7 @@ async fn connect_stored(
     state
         .connect_stored(&id, statement_timeout_ms.unwrap_or(30_000))
         .await
-        .map_err(Into::into)
+        .map_err(connection_error)
 }
 
 #[tauri::command]
@@ -380,6 +471,26 @@ fn rename_snippet(
 }
 
 #[tauri::command]
+async fn list_databases(
+    state: State<'_, Application>,
+    id: String,
+) -> Result<Vec<DatabaseView>, CommandError> {
+    state.list_databases(&id).await.map_err(Into::into)
+}
+
+#[tauri::command]
+async fn open_database(
+    state: State<'_, Application>,
+    id: String,
+    database: String,
+) -> Result<ConnectionView, CommandError> {
+    state
+        .open_database(&id, &database)
+        .await
+        .map_err(connection_error)
+}
+
+#[tauri::command]
 async fn list_schemas(
     state: State<'_, Application>,
     id: String,
@@ -461,6 +572,14 @@ async fn dashboard(
 }
 
 #[tauri::command]
+async fn dashboard_activity(
+    state: State<'_, Application>,
+    id: String,
+) -> Result<DashboardActivity, CommandError> {
+    state.dashboard_activity(&id).await.map_err(Into::into)
+}
+
+#[tauri::command]
 async fn table_detail(
     state: State<'_, Application>,
     id: String,
@@ -473,6 +592,7 @@ async fn table_detail(
         .map_err(Into::into)
 }
 
+#[allow(clippy::too_many_arguments)]
 #[tauri::command]
 async fn browse_table_data(
     state: State<'_, Application>,
@@ -481,9 +601,19 @@ async fn browse_table_data(
     table: String,
     offset: u64,
     limit: u32,
+    sort: Option<BrowseSort>,
+    filters: Option<Vec<BrowseFilter>>,
 ) -> Result<BrowseTableView, CommandError> {
     state
-        .browse_table_data(&id, &schema, &table, offset, limit)
+        .browse_table_data(
+            &id,
+            &schema,
+            &table,
+            offset,
+            limit,
+            sort,
+            filters.unwrap_or_default(),
+        )
         .await
         .map_err(Into::into)
 }
@@ -780,6 +910,19 @@ async fn replication_status(
     id: String,
 ) -> Result<ReplicationStatus, CommandError> {
     state.replication_status(&id).await.map_err(Into::into)
+}
+
+#[tauri::command]
+async fn terminate_session(
+    state: State<'_, Application>,
+    id: String,
+    pid: i32,
+    backend_start: String,
+) -> Result<(), CommandError> {
+    state
+        .terminate_session(&id, pid, &backend_start)
+        .await
+        .map_err(Into::into)
 }
 
 #[tauri::command]
@@ -1184,6 +1327,97 @@ async fn choose_programming_workspace() -> Option<String> {
     .flatten()
 }
 
+fn sql_file_error(error: sql_files::SqlFileError) -> CommandError {
+    use sql_files::SqlFileError;
+    let (key, message) = match error {
+        SqlFileError::TooLarge => ("error.sqlFile.tooLarge", "The file is larger than 10 MB"),
+        SqlFileError::NotUtf8 => ("error.sqlFile.notUtf8", "The file is not UTF-8 text"),
+        SqlFileError::Changed => (
+            "error.sqlFile.changed",
+            "Another program changed the file since it was opened",
+        ),
+        SqlFileError::Io(error) => match error.kind() {
+            io::ErrorKind::NotFound => ("error.sqlFile.notFound", "The file no longer exists"),
+            io::ErrorKind::PermissionDenied => (
+                "error.sqlFile.denied",
+                "The system denied access to the file",
+            ),
+            _ => ("error.sqlFile.io", "The file could not be read or written"),
+        },
+    };
+    CommandError {
+        code: "filesystem_error",
+        key: Some(key),
+        params: std::collections::BTreeMap::new(),
+        message: message.to_string(),
+    }
+}
+
+fn file_picker_unavailable() -> CommandError {
+    CommandError {
+        code: "operation_error",
+        key: Some("error.file_picker_unavailable"),
+        params: std::collections::BTreeMap::new(),
+        message: "The native file picker could not be opened".to_string(),
+    }
+}
+
+/// Opens a SQL file chosen in the native dialog; `None` when the user gave up.
+#[tauri::command]
+async fn open_sql_file(
+    files: State<'_, Arc<SqlFiles>>,
+) -> Result<Option<SqlFileView>, CommandError> {
+    let files = files.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        rfd::FileDialog::new()
+            .set_title("Open SQL file")
+            .add_filter("SQL", &["sql"])
+            .add_filter("*", &["*"])
+            .pick_file()
+            .map(|path| files.open(path).map_err(sql_file_error))
+            .transpose()
+    })
+    .await
+    .map_err(|_| file_picker_unavailable())?
+}
+
+/// Saves the editor to `file_id`, a file opened or saved before, or to one chosen in the native
+/// dialog; `None` when the user gave up.
+#[tauri::command]
+async fn save_sql_file(
+    files: State<'_, Arc<SqlFiles>>,
+    content: String,
+    file_id: Option<u64>,
+    suggested_name: Option<String>,
+) -> Result<Option<SqlFileView>, CommandError> {
+    let files = files.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        if let Some(file_id) = file_id {
+            if let Some(saved) = files.save(file_id, &content).map_err(sql_file_error)? {
+                return Ok(Some(saved));
+            }
+        }
+        let name = suggested_name
+            .as_deref()
+            .and_then(|name| Path::new(name).file_name())
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "query.sql".to_string());
+        rfd::FileDialog::new()
+            .set_title("Save SQL file")
+            .add_filter("SQL", &["sql"])
+            .set_file_name(name)
+            .save_file()
+            .map(|path| {
+                files
+                    .save_as(sql_files::with_sql_extension(path), &content)
+                    .map_err(sql_file_error)
+            })
+            .transpose()
+    })
+    .await
+    .map_err(|_| file_picker_unavailable())?
+}
+
 #[tauri::command]
 fn save_programming_file(
     workspace: String,
@@ -1452,8 +1686,11 @@ fn builder() -> tauri::Builder<tauri::Wry> {
     tauri::Builder::default()
         .plugin(tauri_plugin_notification::init())
         .manage(Application::new())
+        .manage(Arc::new(SqlFiles::default()))
         .invoke_handler(tauri::generate_handler![
             health,
+            open_sql_file,
+            save_sql_file,
             operation_finished,
             preferences,
             save_preferences,
@@ -1480,6 +1717,8 @@ fn builder() -> tauri::Builder<tauri::Wry> {
             save_snippet,
             delete_snippet,
             rename_snippet,
+            list_databases,
+            open_database,
             list_schemas,
             list_tables,
             list_schema_objects,
@@ -1488,6 +1727,7 @@ fn builder() -> tauri::Builder<tauri::Wry> {
             completion_data,
             global_search,
             dashboard,
+            dashboard_activity,
             table_detail,
             browse_table_data,
             update_table_cell,
@@ -1518,6 +1758,7 @@ fn builder() -> tauri::Builder<tauri::Wry> {
             admin,
             replication_status,
             cancel_activity,
+            terminate_session,
             list_cron_jobs,
             create_cron_job,
             update_cron_job,
@@ -1584,6 +1825,29 @@ mod tests {
             .expect("Tauri builder should initialize");
 
         assert!(app.state::<Application>().health().ready);
+    }
+
+    #[test]
+    fn failed_connections_say_why_without_leaking_details() {
+        use draco_core::error::CoreError;
+        let refused = std::io::Error::from(std::io::ErrorKind::ConnectionRefused);
+        let view = connection_error(ApplicationError::Core(CoreError::Io(refused)));
+        assert_eq!(
+            (view.code, view.key),
+            ("connection_failed", Some("error.connect.refused"))
+        );
+        let view = connection_error(ApplicationError::Core(CoreError::SshAuthentication(
+            "someone".into(),
+        )));
+        assert_eq!(view.key, Some("error.connect.sshAuthentication"));
+        assert!(!serde_json::to_string(&view).unwrap().contains("someone"));
+
+        // Anything else keeps its usual envelope.
+        let view = connection_error(ApplicationError::ConnectionNotFound("x".into()));
+        assert_eq!(view.code, "connection_not_found");
+        let view = connection_error(ApplicationError::Core(CoreError::Other("secret".into())));
+        assert_eq!(view.code, "backend_error");
+        assert!(!serde_json::to_string(&view).unwrap().contains("secret"));
     }
 
     #[test]

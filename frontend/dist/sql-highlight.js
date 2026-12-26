@@ -84,8 +84,14 @@ export function highlightSql(sql) {
   return sql.endsWith('\n') ? `${html}\n` : html;
 }
 
+// Splits at each `;` that ends a statement, as psql does: not in quotes, comments, parentheses
+// (`CREATE RULE`) or the body of a `BEGIN ATOMIC` function.
 export function splitSqlStatements(sql) {
   const statements = [];
+  let parentheses = 0;
+  let previousWord = '';
+  let atomic = false;
+  let cases = 0;
   let start = 0;
   let index = 0;
   let state = 'normal';
@@ -148,9 +154,23 @@ export function splitSqlStatements(sql) {
       const delimiter = sql.slice(index).match(/^\$(?:[A-Za-z_][A-Za-z0-9_]*)?\$/)?.[0];
       if (delimiter) { dollarDelimiter = delimiter; state = 'dollar-quote'; index += delimiter.length; continue; }
     }
-    if (current === ';') {
+    if (/[A-Za-z_\u0080-\uffff]/.test(current)) {
+      let end = index + 1;
+      while (end < sql.length && /[A-Za-z0-9_$\u0080-\uffff]/.test(sql[end])) end += 1;
+      const word = sql.slice(index, end).toLowerCase();
+      if (word === 'atomic' && previousWord === 'begin') { atomic = true; cases = 0; }
+      else if (atomic && word === 'case') cases += 1;
+      else if (atomic && word === 'end') { if (cases) cases -= 1; else atomic = false; }
+      previousWord = word;
+      index = end;
+      continue;
+    }
+    if (current === '(') parentheses += 1;
+    else if (current === ')') parentheses = Math.max(0, parentheses - 1);
+    if (current === ';' && !parentheses && !atomic) {
       statements.push(sql.slice(start, index + 1));
       start = index + 1;
+      previousWord = '';
     }
     index += 1;
   }
@@ -158,7 +178,8 @@ export function splitSqlStatements(sql) {
   return statements;
 }
 
-export function highlightSqlIncremental(sql, previousCache = []) {
+// `current` is the index of the statement to mark, if any.
+export function highlightSqlIncremental(sql, previousCache = [], current = -1) {
   const reusable = new Map();
   for (const entry of previousCache) {
     const entries = reusable.get(entry.sql) || [];
@@ -174,7 +195,10 @@ export function highlightSqlIncremental(sql, previousCache = []) {
     }
     return { sql: statement, html: highlightSqlFragment(statement) };
   });
-  let html = cache.map((entry) => entry.html).join('');
+  // Blank space around a statement is never inside a token, so it can be told apart in the HTML.
+  let html = cache.map((entry, index) => (index === current
+    ? entry.html.replace(/^(\s*)([\s\S]*?)(\s*)$/, '$1<span class="sql-current-statement">$2</span>$3')
+    : entry.html)).join('');
   if (sql.endsWith('\n')) html += '\n';
   return { html, cache, reused };
 }

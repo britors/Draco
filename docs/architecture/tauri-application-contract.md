@@ -37,7 +37,21 @@ Esse contrato é deliberadamente pequeno para ser usado pelo smoke test do shell
 `updates_managed` é `true` dentro de um Flatpak, onde a loja entrega as atualizações; nesse caso
 o frontend não oferece nem roda a checagem de release do GitHub.
 
+## Sessões em outros bancos
+
+Uma sessão do PostgreSQL enxerga só o banco em que se conectou. `open_database` cria uma sessão
+derivada da conexão salva, com id `<conexão>::<banco>`, que todos os comandos aceitam no lugar do id
+da conexão. Ela herda ambiente e modo somente leitura, tem histórico e conversa do Assistente
+próprios e nunca é salva, editada ou excluída. `disconnect` com o id dela fecha só aquele banco;
+desconectar, excluir ou mudar o destino da conexão fecha todos.
+
 ## Contrato de query
+
+Cada execução é independente. Se o SQL deixar uma transação aberta (`BEGIN` sem `COMMIT`), o backend
+faz `ROLLBACK` antes de devolver a sessão ao pool e responde com `rolled_back: true`, que a UI
+mostra como aviso. Colunas com nome repetido recebem um sufixo (`id`, `id_2`), porque as linhas são
+indexadas pelo nome. O backend guarda no máximo 10 mil linhas por resultado e descarta o restante
+durante a leitura, sem cancelar a instrução; `total_rows` traz o total, e a UI avisa o corte.
 
 `execute_query(connection_id, sql)` executa uma única query preparada. Para múltiplas instruções,
 o frontend deve chamar `execute_script(connection_id, sql)`. A instrução é preparada antes
@@ -85,8 +99,10 @@ Exemplo de request:
 O resultado continua usando o DTO estável de query. Cancelamento ou falha retorna o envelope de
 erro da bridge, sem expor SQL, credenciais ou detalhes internos do driver. Operações sem
 `operationId` continuam aceitas para chamadas não interativas e preservam compatibilidade. No
-PostgreSQL, o backend registra o PID da sessão da operação e usa `pg_cancel_backend` direcionado,
-evitando cancelar uma query concorrente da mesma conexão.
+PostgreSQL, o backend envia um pedido de cancelamento direcionado à sessão da operação, por uma
+conexão própria e curta. Assim não cancela uma query concorrente da mesma conexão e funciona mesmo
+com o pool inteiro ocupado. A espera por uma sessão do pool é de no máximo 15 segundos; depois
+disso a resposta é `connection_busy`.
 
 ## Segurança da bridge
 
@@ -104,7 +120,12 @@ Toda falha de comando chega ao frontend como:
 ```
 
 - `code` é a categoria estável: `invalid_input`, `connection_not_found`, `connection_not_active`,
-  `connection_read_only`, `assistant_error`, `operation_error`, `github_error`, `backend_error` ou `filesystem_error`.
+  `connection_read_only`, `assistant_error`, `operation_error`, `github_error`, `storage_damaged`, `connection_busy`,
+  `certificate_rejected`, `ca_certificates`, `connection_failed`, `backend_error` ou `filesystem_error`.
+  `connection_failed` (chaves `error.connect.*`) diz por que `connect_stored`, `test_connection` ou
+  `open_database` falhou. Só a mensagem do próprio PostgreSQL vai em `params.detail`; os demais motivos
+  são textos fixos, sem detalhe do driver, caminho ou credencial.
+  `storage_damaged` indica um TOML local ilegível: conexões e snippets não são sobrescritos.
 - `key`, quando presente, é uma chave estável dos catálogos em `frontend/dist/locales`; o
   frontend traduz por ela (`errorMessage` em `i18n.js`). Carregam chave: todas as validações
   (`invalid_input`, chaves `validation.*`, montadas com `draco_app::Validation`), conexão não
@@ -136,22 +157,27 @@ O shell inicial em `src-tauri` expõe:
 | `github_commit_file` | criar ou atualizar o arquivo da definição na branch selecionada |
 | `github_compare` | obter o diff nativo entre duas branches do repositório |
 | `github_create_pull_request` | abrir um pull request da branch de trabalho para a base selecionada |
-| `list_connections` | listar metadados e estados |
+| `list_connections` | listar metadados e estados; sessões abertas em outros bancos vêm junto, com `parent_id` |
+| `list_databases` | listar os bancos em que a role tem `CONNECT`, sem templates, com o `session_id` de cada um |
+| `open_database` | abrir uma sessão em outro banco com a mesma credencial e o mesmo túnel SSH (pool de 2) |
 | `save_connection` / `delete_connection` | persistir metadados sem senha, incluindo `environment` (`development`/`staging`/`production` ou ausente) e `read_only`; mudar `read_only` fecha a sessão ativa |
 | `connect_stored` / `disconnect` | ciclo de vida usando o Secret Service no backend |
 | `test_connection` | testar draft e credenciais antes de persistir |
 | `parse_connection_url` | transformar uma URL `postgres://`/`postgresql://` em campos do formulário; a senha da URL volta só para o campo de senha transitório e o salvamento continua exigindo `test_connection` |
 | `preview_connection_imports` / `choose_connection_import_file` | ler `PGSERVICEFILE`/`~/.pg_service.conf` e `PGPASSFILE`/`~/.pgpass`, ou um arquivo escolhido no seletor nativo, e listar candidatos sem senha (apenas `has_password`) |
 | `import_connections` / `discard_connection_import` | testar e salvar os candidatos selecionados da última pré-visualização (válida por 10 minutos); as senhas lidas ficam só na memória do backend até irem para o Secret Service |
-| `execute_query` / `execute_script` | executar SQL pela conexão ativa |
+| `execute_query` / `execute_script` | executar SQL pela conexão ativa; o resultado traz `column_types` (vazio em script) e `notices`, até 500 mensagens do servidor |
+| `open_sql_file` / `save_sql_file` | abrir e salvar `.sql` pelo diálogo nativo; a webview recebe só o nome e um `file_id`, nunca o caminho. Recusa arquivo acima de 10 MB, fora de UTF-8 ou alterado por outro programa |
 | `execute_explain` | gerar plano JSON com `EXPLAIN` puro, sem `ANALYZE` |
-| `cancel_query` | cancelar a operação ativa via `pg_cancel_backend` |
+| `cancel_query` | cancelar a operação ativa |
 | `list_history` / `delete_history_entry` / `clear_history` | histórico limitado a 50 itens |
 | `list_snippets` / `save_snippet` / `rename_snippet` / `delete_snippet` | snippets nomeados e vinculados à conexão |
 | `list_schemas` / `list_tables` | introspecção lazy do Explorer |
+| `browse_table_data` | página de dados com `sort` e `filters` opcionais: colunas validadas, valores enviados como parâmetros e desempate pela chave primária (ou posição física) |
 | `list_schema_objects` | funções/procedures com assinatura, sequences com definição editável e triggers por schema |
 | `completion_data` | schemas/tabelas/colunas/funções do banco inteiro num round trip, para o autocomplete do Editor SQL |
 | `dashboard` | KPIs, saúde do banco e maiores tabelas |
+| `dashboard_activity` | amostra leve (transações acumuladas e conexões por estado) que o painel lê a cada 5 s, só enquanto está visível; o histórico de 5 minutos fica na memória |
 | `table_detail` | colunas, constraints, índices, FKs, DDL e estatísticas de coluna |
 | `choose_table_import_file` | abrir o seletor nativo para um CSV/TSV/JSON e autorizar o caminho para importação (10 minutos; consumido pela importação) |
 | `preview_table_import` | ler o arquivo autorizado (CSV com delimitador, cabeçalho e vazio→NULL configuráveis; JSON como array de objetos), devolver até 20 linhas, o total, as colunas graváveis da tabela (sem colunas geradas) e o mapeamento sugerido por nome |
@@ -165,6 +191,7 @@ O shell inicial em `src-tauri` expõe:
 | `admin` | activity e locks |
 | `replication_status` | somente leitura: no primário, `pg_stat_replication` (estado, `sync_state`, atraso de write/flush/replay em bytes e segundos) e `pg_replication_slots` (ativo, WAL retido, `wal_status`); no standby, LSNs recebido/aplicado, backlog, último commit aplicado e `pg_stat_wal_receiver`; `has_monitor_privilege` indica quando falta `pg_monitor`. A UI atualiza a cada 5 s só com a aba visível |
 | `cancel_activity` | cancelar somente a query de um PID explícito, preservando a sessão |
+| `terminate_session` | escrita (`WRITE_COMMANDS`): encerrar outra sessão do mesmo banco, identificada por PID e `backend_start`, para nunca atingir uma sessão nova que reusou o PID |
 | `list_cron_jobs` / `set_cron_job_active` / `delete_cron_job` | detectar pg_cron, listar, pausar/retomar e excluir jobs |
 | `list_extensions` / `install_extension` / `drop_extension` | listar e gerenciar extensões por nome validado; `plpgsql` é protegida |
 | `query_stats` / `reset_query_stats` | métricas tipadas de pg_stat_statements e reset explícito dos contadores |
