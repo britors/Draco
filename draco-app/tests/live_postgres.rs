@@ -26,6 +26,8 @@ fn live_input(id: &str, label: &str, read_only: bool) -> ConnectionInput {
         database: env("DRACO_TEST_DB"),
         user: env("DRACO_TEST_USER"),
         ssl: false,
+        ssl_verify: false,
+        ssl_ca_path: None,
         ssh_enabled: false,
         ssh_host: None,
         ssh_port: None,

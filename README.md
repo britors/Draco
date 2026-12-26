@@ -77,7 +77,7 @@ The screenshots use a fictional database and are produced by
 
 System dependencies for the official app (Fedora/openSUSE names): WebKitGTK
 4.1, GTK3, OpenSSL, librsvg and `xdg-desktop-portal` (native file pickers),
-plus a recent stable Rust toolchain (`cargo`, `rustc` ≥ 1.85).
+plus a recent stable Rust toolchain (`cargo`, `rustc` ≥ 1.89).
 
 ```sh
 cargo build --locked --release -p draco-tauri

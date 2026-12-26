@@ -723,6 +723,8 @@ function connectionInput() {
     database: value('database'),
     user: value('user'),
     ssl: byId('ssl').checked,
+    ssl_verify: byId('ssl').checked && byId('ssl-verify').checked,
+    ssl_ca_path: byId('ssl').checked && byId('ssl-verify').checked ? optional('ssl-ca-path') : null,
     ssh_enabled: byId('ssh-enabled').checked,
     ssh_host: optional('ssh-host'),
     ssh_port: numberOrNull('ssh-port'),
@@ -736,6 +738,18 @@ function connectionInput() {
     environment: byId('environment').value || null,
     read_only: byId('read-only').checked,
   };
+}
+
+function fillTlsFields(source) {
+  byId('ssl').checked = source?.ssl ?? false;
+  byId('ssl-verify').checked = source?.ssl_verify ?? false;
+  byId('ssl-ca-path').value = source?.ssl_ca_path || '';
+  syncTlsFields();
+}
+
+function syncTlsFields() {
+  byId('tls-verification').hidden = !byId('ssl').checked;
+  byId('ssl-ca-row').hidden = !byId('ssl-verify').checked;
 }
 
 const ENVIRONMENTS = ['development', 'staging', 'production'];
@@ -887,7 +901,7 @@ function showForm(connection = null) {
   byId('port').value = connection?.port ?? 5432;
   byId('database').value = connection?.database ?? '';
   byId('user').value = connection?.user ?? '';
-  byId('ssl').checked = connection?.ssl ?? false;
+  fillTlsFields(connection);
   byId('favorite').checked = connection?.favorite ?? false;
   byId('environment').value = connection?.environment ?? '';
   byId('read-only').checked = connection?.read_only ?? false;
@@ -927,6 +941,12 @@ async function refreshConnections() {
   renderAdvancedConnections();
 }
 
+// Only failures the user can fix in the form are detailed; the rest keeps the generic message.
+function connectionErrorMessage(error, fallbackKey) {
+  const explained = ['certificate_rejected', 'ca_certificates', 'invalid_input'].includes(error?.code);
+  return explained ? errorMessage(error, t) : t(fallbackKey);
+}
+
 async function connect(id) {
   const connection = state.connections.find((item) => item.id === id);
   if (!connection) return;
@@ -944,7 +964,7 @@ async function connect(id) {
     switchView('dashboard');
   } catch (error) {
     connection.state = 'error';
-    connection.error = t('connections.connectionFailed');
+    connection.error = connectionErrorMessage(error, 'connections.connectionFailed');
     renderConnections();
   }
 }
@@ -980,7 +1000,7 @@ async function testCurrentConnection() {
     return true;
   } catch (error) {
     state.lastTested = null;
-    setStatus(t('connectionForm.testFailed'), 'error');
+    setStatus(connectionErrorMessage(error, 'connectionForm.testFailed'), 'error');
     return false;
   } finally {
     byId('test-connection').disabled = false;
@@ -1004,11 +1024,10 @@ async function fillFromConnectionUrl() {
     byId('port').value = parsed.port;
     byId('database').value = parsed.database;
     byId('user').value = parsed.user;
-    byId('ssl').checked = parsed.ssl;
+    fillTlsFields(parsed);
     if (parsed.password) byId('password').value = parsed.password;
     state.lastTested = null;
     const notes = [t('connectionUrl.filled')];
-    if (parsed.ssl_verification_downgraded) notes.push(t('connectionUrl.sslNotVerified'));
     if (parsed.ignored_parameters.length) notes.push(t('connectionUrl.ignored', { names: parsed.ignored_parameters.join(', ') }));
     setStatus(notes.join(' '), 'success');
     (parsed.user ? byId('label') : byId('user')).focus();
@@ -1085,7 +1104,7 @@ function renderConnectionImport(results = new Map()) {
     const badges = document.createElement('span');
     badges.className = 'connection-import-badges';
     const tags = [t(`connectionImport.from.${candidate.source}`)];
-    if (candidate.ssl) tags.push(t(candidate.ssl_verification_downgraded ? 'connectionImport.tlsUnverified' : 'connectionImport.tls'));
+    if (candidate.ssl) tags.push(t(candidate.ssl_verify ? 'connectionImport.tlsVerified' : 'connectionImport.tls'));
     tags.push(t(candidate.has_password ? 'connectionImport.hasPassword' : 'connectionImport.noPassword'));
     if (candidate.already_saved) tags.push(t('connectionImport.alreadySaved'));
     if (result) tags.push(t(`connectionImport.status.${result.status}`));
@@ -4868,6 +4887,8 @@ byId('run-query').addEventListener('click', () => runQuery());
 byId('run-script').addEventListener('click', () => runQuery('script'));
 byId('explain-query').addEventListener('click', () => runQuery('explain'));
 byId('cancel-query').addEventListener('click', cancelQuery);
+byId('ssl').addEventListener('change', syncTlsFields);
+byId('ssl-verify').addEventListener('change', syncTlsFields);
 byId('export-csv').addEventListener('click', () => downloadResult('csv'));
 byId('export-json').addEventListener('click', () => downloadResult('json'));
 byId('copy-result').addEventListener('click', copyResult);

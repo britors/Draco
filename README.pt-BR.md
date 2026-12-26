@@ -78,7 +78,7 @@ As capturas usam um banco fictício e são geradas por
 
 Dependências de sistema para o app oficial (nomes Fedora/openSUSE): WebKitGTK
 4.1, GTK3, OpenSSL, librsvg e `xdg-desktop-portal` (seletores de arquivo
-nativos), além de um compilador Rust estável recente (`cargo`, `rustc` ≥ 1.85).
+nativos), além de um compilador Rust estável recente (`cargo`, `rustc` ≥ 1.89).
 
 ```sh
 cargo build --locked --release -p draco-tauri

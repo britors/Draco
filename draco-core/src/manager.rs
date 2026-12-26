@@ -43,9 +43,11 @@ impl ConnectionManager {
         for conn in connections {
             match self.map.get_mut(&conn.id) {
                 Some(managed) => {
-                    // A live session keeps the read-only setting it was opened with, so switching
-                    // the flag closes it and the next connect applies the new one.
-                    if managed.conn.read_only != conn.read_only {
+                    // A live session keeps the read-only and TLS settings it was opened with, so
+                    // changing them closes it and the next connect applies the new ones.
+                    if managed.conn.read_only != conn.read_only
+                        || managed.conn.tls_mode() != conn.tls_mode()
+                    {
                         managed.driver = None;
                         managed.status = ConnectionStatus::Disconnected;
                         managed.error = None;

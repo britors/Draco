@@ -71,6 +71,10 @@
               <label><span data-i18n="connectionForm.password">Password</span><input id="password" type="password" autocomplete="current-password" /></label>
             </div>
             <label class="check-row"><input id="ssl" type="checkbox" /> <span data-i18n="connectionForm.tls">Use TLS</span></label>
+            <div id="tls-verification" hidden>
+              <label class="check-row"><input id="ssl-verify" type="checkbox" /> <span data-i18n="connectionForm.tlsVerify">Verify the server certificate and host</span></label>
+              <label id="ssl-ca-row" hidden><span data-i18n="connectionForm.tlsCaPath">CA certificate path (optional, system CAs by default)</span><input id="ssl-ca-path" autocomplete="off" /></label>
+            </div>
             <label class="check-row"><input id="favorite" type="checkbox" /> <span data-i18n="connectionForm.favorite">Favorite connection</span></label>
             <div class="form-grid">
               <label><span data-i18n="connectionForm.environment">Environment</span><select id="environment"><option value="" data-i18n="environment.none">Not set</option><option value="development" data-i18n="environment.development">Development</option><option value="staging" data-i18n="environment.staging">Staging</option><option value="production" data-i18n="environment.production">Production</option></select></label>

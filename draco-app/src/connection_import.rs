@@ -29,7 +29,8 @@ pub struct ParsedConnectionUrlView {
     pub database: String,
     pub user: String,
     pub ssl: bool,
-    pub ssl_verification_downgraded: bool,
+    pub ssl_verify: bool,
+    pub ssl_ca_path: Option<String>,
     pub password: Option<String>,
     pub ignored_parameters: Vec<String>,
 }
@@ -59,7 +60,8 @@ pub struct ConnectionImportCandidateView {
     pub database: String,
     pub user: String,
     pub ssl: bool,
-    pub ssl_verification_downgraded: bool,
+    pub ssl_verify: bool,
+    pub ssl_ca_path: Option<String>,
     pub has_password: bool,
     pub already_saved: bool,
 }
@@ -105,7 +107,8 @@ impl Application {
             database: parsed.database,
             user: parsed.user,
             ssl: parsed.ssl,
-            ssl_verification_downgraded: parsed.ssl_verification_downgraded,
+            ssl_verify: parsed.ssl_verify,
+            ssl_ca_path: parsed.ssl_ca_path,
             password: parsed.password,
             ignored_parameters: parsed.ignored_parameters,
         })
@@ -302,7 +305,8 @@ impl Application {
                     database: connection.database.clone(),
                     user: connection.user.clone(),
                     ssl: connection.ssl,
-                    ssl_verification_downgraded: connection.ssl_verification_downgraded,
+                    ssl_verify: connection.ssl_verify,
+                    ssl_ca_path: connection.ssl_ca_path.clone(),
                     has_password: connection.password.is_some(),
                     already_saved: saved.iter().any(|saved| {
                         saved.host.eq_ignore_ascii_case(&connection.host)
@@ -333,6 +337,8 @@ fn import_input(connection: &ImportedConnection) -> ConnectionInput {
         database: connection.database.clone(),
         user: connection.user.clone(),
         ssl: connection.ssl,
+        ssl_verify: connection.ssl_verify,
+        ssl_ca_path: connection.ssl_ca_path.clone(),
         ssh_enabled: false,
         ssh_host: None,
         ssh_port: None,
@@ -425,7 +431,7 @@ mod tests {
         assert_eq!(view.host, "::1");
         assert_eq!(view.port, 5440);
         assert_eq!(view.password.as_deref(), Some("p@ss"));
-        assert!(view.ssl && view.ssl_verification_downgraded);
+        assert!(view.ssl && view.ssl_verify);
     }
 
     #[tokio::test]

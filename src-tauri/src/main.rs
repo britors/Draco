@@ -101,6 +101,18 @@ impl From<ApplicationError> for CommandError {
                     params: std::collections::BTreeMap::new(),
                     message: error.detailed_message(),
                 },
+                _ if error.is_certificate_rejected() => Self {
+                    code: "certificate_rejected",
+                    key: Some("error.certificate_rejected"),
+                    params: std::collections::BTreeMap::new(),
+                    message: "The server certificate was refused".to_string(),
+                },
+                draco_core::error::CoreError::CaCertificates => Self {
+                    code: "ca_certificates",
+                    key: Some("error.ca_certificates"),
+                    params: std::collections::BTreeMap::new(),
+                    message: error.to_string(),
+                },
                 _ if error.is_pool_busy() => Self {
                     code: "connection_busy",
                     key: Some("error.connection_busy"),

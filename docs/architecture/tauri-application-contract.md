@@ -112,7 +112,8 @@ Toda falha de comando chega ao frontend como:
 ```
 
 - `code` é a categoria estável: `invalid_input`, `connection_not_found`, `connection_not_active`,
-  `connection_read_only`, `assistant_error`, `operation_error`, `github_error`, `storage_damaged`, `connection_busy`, `backend_error` ou `filesystem_error`.
+  `connection_read_only`, `assistant_error`, `operation_error`, `github_error`, `storage_damaged`, `connection_busy`,
+  `certificate_rejected`, `ca_certificates`, `backend_error` ou `filesystem_error`.
   `storage_damaged` indica um TOML local ilegível: conexões e snippets não são sobrescritos.
 - `key`, quando presente, é uma chave estável dos catálogos em `frontend/dist/locales`; o
   frontend traduz por ela (`errorMessage` em `i18n.js`). Carregam chave: todas as validações

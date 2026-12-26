@@ -20,6 +20,13 @@ pub struct DbConnection {
     pub user: String,
     #[serde(default)]
     pub ssl: bool,
+    /// With `ssl`, also requires a trusted server certificate issued for `host`. Off means
+    /// "encrypt, accept any certificate", which is what connections saved by older versions get.
+    #[serde(default)]
+    pub ssl_verify: bool,
+    /// PEM file with the CAs trusted by `ssl_verify`; the system's CAs when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ssl_ca_path: Option<String>,
     #[serde(default)]
     pub ssh_enabled: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -60,6 +67,31 @@ pub struct DbConnectionDraft {
     pub ssl: bool,
 }
 
+impl DbConnection {
+    /// The TLS mode the connection asks for.
+    pub fn tls_mode(&self) -> TlsMode {
+        match (self.ssl, self.ssl_verify) {
+            (false, _) => TlsMode::Disabled,
+            (true, false) => TlsMode::Encrypt,
+            (true, true) => TlsMode::Verify {
+                ca_path: self.ssl_ca_path.clone(),
+            },
+        }
+    }
+}
+
+/// How a connection uses TLS.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TlsMode {
+    Disabled,
+    /// Encrypt without checking who the server is.
+    Encrypt,
+    /// Encrypt and require a certificate issued for the host by a trusted CA.
+    Verify {
+        ca_path: Option<String>,
+    },
+}
+
 impl Default for DbConnection {
     fn default() -> Self {
         Self {
@@ -70,6 +102,8 @@ impl Default for DbConnection {
             database: String::new(),
             user: String::new(),
             ssl: false,
+            ssl_verify: false,
+            ssl_ca_path: None,
             ssh_enabled: false,
             ssh_host: None,
             ssh_port: None,

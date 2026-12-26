@@ -155,6 +155,8 @@ pub struct ConnectionView {
     pub database: String,
     pub user: String,
     pub ssl: bool,
+    pub ssl_verify: bool,
+    pub ssl_ca_path: Option<String>,
     pub ssh_enabled: bool,
     pub ssh_host: Option<String>,
     pub ssh_port: Option<u16>,
@@ -180,6 +182,10 @@ pub struct ConnectionInput {
     pub database: String,
     pub user: String,
     pub ssl: bool,
+    #[serde(default)]
+    pub ssl_verify: bool,
+    #[serde(default)]
+    pub ssl_ca_path: Option<String>,
     pub ssh_enabled: bool,
     pub ssh_host: Option<String>,
     pub ssh_port: Option<u16>,
@@ -2322,7 +2328,6 @@ impl Application {
                 password: &password,
                 database: &conn.database,
                 user: &conn.user,
-                ssl: conn.ssl,
             };
             match operation {
                 ToolOperation::Dump(options) => {
@@ -2552,6 +2557,8 @@ impl Application {
             database: conn.database,
             user: conn.user,
             ssl: conn.ssl,
+            ssl_verify: conn.ssl_verify,
+            ssl_ca_path: conn.ssl_ca_path,
             ssh_enabled: conn.ssh_enabled,
             ssh_host: conn.ssh_host,
             ssh_port: conn.ssh_port,
@@ -3408,6 +3415,8 @@ impl ConnectionInput {
             database: self.database,
             user: self.user,
             ssl: self.ssl,
+            ssl_verify: self.ssl_verify,
+            ssl_ca_path: self.ssl_ca_path,
             ssh_enabled: self.ssh_enabled,
             ssh_host: self.ssh_host,
             ssh_port: self.ssh_port,
@@ -3433,6 +3442,14 @@ fn validate_input(input: &ConnectionInput) -> Result<()> {
         user: input.user.clone(),
         ssl: input.ssl,
     };
+    if let Some(path) = &input.ssl_ca_path {
+        if !std::path::Path::new(path).is_absolute() {
+            return Err(ApplicationError::InvalidConnection(Validation::new(
+                "validation.caPathAbsolute",
+                "The CA certificate path must be absolute",
+            )));
+        }
+    }
     let errors = validate_connection(&draft);
     if errors.is_empty() {
         Ok(())
@@ -3505,6 +3522,8 @@ mod tests {
             database: "draco".to_string(),
             user: "postgres".to_string(),
             ssl: false,
+            ssl_verify: false,
+            ssl_ca_path: None,
             ssh_enabled: false,
             ssh_host: None,
             ssh_port: None,

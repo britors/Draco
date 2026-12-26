@@ -2,7 +2,7 @@
 
 ## Pré-requisitos
 
-- Rust estável recente (`cargo`, `rustc` ≥ 1.85)
+- Rust estável recente (`cargo`, `rustc` ≥ 1.89)
 - WebKitGTK 4.1, GTK3, OpenSSL, librsvg e `xdg-desktop-portal` para o shell Tauri
 - Uma instância PostgreSQL rodando para teste manual
 

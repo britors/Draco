@@ -52,7 +52,6 @@ pub struct ToolConnection<'a> {
     pub password: &'a str,
     pub database: &'a str,
     pub user: &'a str,
-    pub ssl: bool,
 }
 
 /// Event stream for backup and restore operations. Raw stdout/stderr variants remain in the
@@ -162,19 +161,13 @@ async fn run_tool(
     mut cancel: watch::Receiver<bool>,
     events: mpsc::UnboundedSender<ToolEvent>,
 ) -> Result<ToolResult> {
-    let target = driver.external_target();
     let mut command = Command::new(program);
     command
         .args(args)
-        .env("PGHOST", target.host)
-        .env("PGPORT", target.port.to_string())
+        .envs(driver.external_environment())
         .env("PGDATABASE", connection.database)
         .env("PGUSER", connection.user)
         .env("PGPASSWORD", connection.password)
-        .env(
-            "PGSSLMODE",
-            if connection.ssl { "require" } else { "disable" },
-        )
         // Never forward tool output: psql scripts can deliberately or accidentally print SQL
         // values, and PostgreSQL errors can echo object data. The application reports only the
         // exit status/cancellation state.
