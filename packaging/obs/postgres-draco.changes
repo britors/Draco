@@ -1,4 +1,16 @@
 -------------------------------------------------------------------
+Sat Dec 26 19:30:00 UTC 2026 - rodrigo@dracodb.com.br
+
+- Versão 2.4.0: novo leiaute com árvore de objetos em todas as telas, abas,
+  áreas ajustáveis e temas claro e escuro refeitos.
+- Todos os bancos acessíveis em uma árvore, conexão por aba SQL e painel com
+  gráficos ao vivo.
+- Instrução sob o cursor, arquivos .sql, EXPLAIN em árvore, filtro e ordenação
+  no servidor e encerramento de sessões.
+- Verificação opcional do certificado do servidor e russh 0.67.1. Exige
+  Rust 1.89 para compilar.
+
+-------------------------------------------------------------------
 Sat Dec 26 15:00:00 UTC 2026 - rodrigo@dracodb.com.br
 
 - Versão 2.3.1: corrige diálogos que não abriam desde a 2.2.0 (confirmações,

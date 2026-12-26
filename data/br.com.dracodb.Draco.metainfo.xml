@@ -98,6 +98,16 @@
   </supports>
 
   <releases>
+    <release version="2.4.0" date="2026-12-26">
+      <description>
+        <p>New workspace: the object tree stays beside every screen, queries and tables open in tabs, areas resize by dragging, and the light and dark themes were rebuilt.</p>
+        <p>The tree lists every database your role can access, each SQL tab chooses its connection and database, and the dashboard has live charts.</p>
+        <p>Also: run the statement under the cursor, open and save .sql files, EXPLAIN as a tree, table data filtered and sorted by the server, ending sessions, optional server certificate verification, and protection of local files and transactions left open.</p>
+        <p xml:lang="pt-BR">Novo espaço de trabalho: a árvore de objetos acompanha todas as telas, consultas e tabelas abrem em abas, as áreas mudam de tamanho arrastando, e os temas claro e escuro foram refeitos.</p>
+        <p xml:lang="pt-BR">A árvore lista todos os bancos que o seu usuário pode acessar, cada aba SQL escolhe a própria conexão e banco, e o painel tem gráficos ao vivo.</p>
+        <p xml:lang="pt-BR">Também: executar a instrução sob o cursor, abrir e salvar arquivos .sql, EXPLAIN em árvore, dados filtrados e ordenados no servidor, encerramento de sessões, verificação opcional do certificado do servidor e proteção de arquivos locais e de transações deixadas abertas.</p>
+      </description>
+    </release>
     <release version="2.3.1" date="2026-12-26">
       <description>
         <p>Fixes dialogs that never opened since 2.2.0: confirmations, including deletes and writes in production, table import, routine runs and AI review.</p>

@@ -112,9 +112,10 @@ available for openSUSE. The OBS package is not called plain "draco" because that
 name is already used by openSUSE's "graphics" project; the application is still
 called Draco.
 
-> **Tauri release:** version `2.3.1` ships native packages on GitHub for Windows,
-> Ubuntu, Fedora and openSUSE and keeps the official RPM on OBS. It fixes
-> dialogs that did not open since `2.2.0`. `2.3.0` added an experimental OpenAI-compatible AI provider with a configurable URL (Ollama,
+> **Tauri release:** version `2.4.0` ships native packages on GitHub for Windows,
+> Ubuntu, Fedora and openSUSE and keeps the official RPM on OBS. It brings a
+> new workspace layout, live dashboard charts, every accessible database in one tree and a
+> connection per SQL tab. `2.3.1` fixed dialogs that did not open since `2.2.0`. `2.3.0` added an experimental OpenAI-compatible AI provider with a configurable URL (Ollama,
 > LM Studio, vLLM) and an optional key. `2.2.1` refreshed the AppStream listing, and
 > `2.2.0` added connections from `postgres://` URLs and
 > `.pgpass`/`pg_service.conf` import, per-connection environments and read-only
