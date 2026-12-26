@@ -8,6 +8,7 @@ import { explorerDatabases, explorerMenuActions, groupSchemaObjects, qualifiedNa
 import { openContextMenu } from './context-menu.js';
 import { nextTableSort, TABLE_FILTER_OPERATORS, tableFilterLabel, tableFilterNeedsValue } from './table-view.js';
 import { clampResultColumnWidth } from './result-columns.js';
+import { SAMPLE_MS, addSample, barChart, lineChart, transactionRates, usageMeter } from './dashboard-charts.js';
 import { AI_QUERY_REVIEW_FOCUSES, buildAiQueryReviewMessage } from './ai-query-review.js';
 import { assembleFunctionDdl, formatFunctionParameters, parseFunctionParameters, sliceFunctionDdl } from './function-ddl.js';
 import { applyTranslations, createTranslator, errorMessage, resolveLocale } from './i18n.js';
@@ -84,6 +85,11 @@ function applyAppearance(preferences) {
   const root = document.documentElement;
   root.dataset.theme = preferences.theme === 'light' ? 'light' : 'dark';
   root.dataset.accent = ACCENTS.includes(preferences.accent) ? preferences.accent : 'coral';
+  const light = root.dataset.theme === 'light';
+  const toggle = byId('theme-toggle');
+  toggle.replaceChildren(icon(light ? 'moon' : 'theme'));
+  toggle.title = t(light ? 'app.useDarkTheme' : 'app.useLightTheme');
+  toggle.setAttribute('aria-label', toggle.title);
   document.querySelector('meta[name="color-scheme"]')?.setAttribute('content', root.dataset.theme);
 }
 
@@ -1852,38 +1858,89 @@ function metric(label, value) {
   card.append(caption, number); return card;
 }
 
+// Samples stay in memory per connection, so coming back to the screen keeps the last minutes.
+const dashboardSamples = new Map();
+let dashboardTimer = null;
+
+function dashboardCharts(id) {
+  const element = document.createElement('div');
+  element.className = 'chart-grid';
+  const number = new Intl.NumberFormat(t.locale, { maximumFractionDigits: 1 });
+  const shared = { format: (value) => number.format(value), locale: t.locale, labels: { start: t('dashboard.fiveMinutesAgo'), now: t('dashboard.now'), collecting: t('dashboard.collecting') } };
+  const transactions = lineChart({ ...shared, title: t('dashboard.transactionsPerSecond'), series: [{ key: 'commits', label: t('dashboard.commits') }, { key: 'rollbacks', label: t('dashboard.rollbacks') }] });
+  const connections = lineChart({ ...shared, title: t('dashboard.connectionsByState'), series: [{ key: 'active_conn', label: t('dashboard.connActive') }, { key: 'idle_conn', label: t('dashboard.connIdle') }, { key: 'idle_in_tx_conn', label: t('dashboard.connIdleInTransaction') }] });
+  const meter = usageMeter();
+  connections.element.append(meter.element);
+  element.append(transactions.element, connections.element);
+  return {
+    element,
+    update() {
+      const samples = dashboardSamples.get(id) || [];
+      const last = samples.at(-1);
+      transactions.update(transactionRates(samples));
+      connections.update(samples);
+      if (last) meter.update(last.server_conn, last.max_conn, t('dashboard.connectionLimit', { used: last.server_conn, limit: last.max_conn }));
+    },
+  };
+}
+
+function watchDashboard(id, charts) {
+  window.clearInterval(dashboardTimer);
+  const visible = () => state.view === 'dashboard' && charts.element.isConnected && !document.hidden;
+  let sampling = false;
+  const sample = async () => {
+    if (!charts.element.isConnected) { window.clearInterval(dashboardTimer); return; }
+    if (sampling || !visible()) return;
+    sampling = true;
+    try {
+      const activity = await invoke('dashboard_activity', { id });
+      dashboardSamples.set(id, addSample(dashboardSamples.get(id) || [], { ...activity, at: Date.now() }));
+    } catch { /* the line shows a gap; the next sample may work */ } finally { sampling = false; }
+    if (charts.element.isConnected) charts.update();
+  };
+  charts.update();
+  // Reloading the screen right after a sample would measure the pace over a too short interval.
+  if (Date.now() - ((dashboardSamples.get(id) || []).at(-1)?.at ?? 0) >= SAMPLE_MS / 2) void sample();
+  dashboardTimer = window.setInterval(sample, SAMPLE_MS);
+}
+
 async function loadDashboard(id) {
   const content = byId('dashboard-content'); content.replaceChildren();
   if (!id) { const empty = document.createElement('div'); empty.className = 'empty-state'; empty.textContent = t('admin.chooseAConnectedConnection'); content.append(empty); return; }
   const loading = document.createElement('div'); loading.className = 'empty-state'; loading.textContent = t('dashboard.loadingDashboard'); content.append(loading);
   try {
     const payload = await invoke('dashboard', { id });
+    if (byId('dashboard-connection').value !== id) return;
     const data = payload.dashboard; const stats = payload.stats;
     content.replaceChildren();
     const metrics = document.createElement('div'); metrics.className = 'metric-grid';
     for (const [label, key] of [['PostgreSQL', 'pg_version'], [t('dashboard.databaseSize'), 'db_size'], [t('dashboard.cacheHit'), 'cache_hit'], [t('dashboard.activeConnections'), 'active_conn'], [t('dashboard.transactions'), 'commits'], [t('dashboard.rollbacks'), 'rollbacks']]) metrics.append(metric(label, data[key]));
     content.append(metrics);
+    const charts = dashboardCharts(id);
+    content.append(charts.element);
     const info = document.createElement('div'); info.className = 'advanced-grid';
+    info.append(barChart({ title: t('dashboard.largestTables'), empty: t('dashboard.noTables'), rows: (data.top_tables || []).map((row) => ({ label: `${row.schema}.${row.table}`, value: row.raw_bytes, text: row.total_size })) }));
     info.append(dataPanel(t('connectionForm.database'), [[t('tableEditor.name'), data.db_name], [t('dashboard.encoding'), data.encoding], [t('dashboard.collation'), data.collation], [t('dashboard.uptime'), data.uptime]]));
-    info.append(dataPanel(t('dashboard.largestTables'), (data.top_tables || []).map((row) => [`${row.schema}.${row.table}`, row.total_size])));
     info.append(dataPanel(t('dashboard.statistics'), [[t('dashboard.size'), stats.db?.size], [t('dashboard.cacheHit'), stats.db?.cache_hit_pct], [t('dashboard.deadlocks'), data.deadlocks], [t('dashboard.tempFiles'), data.temp_files]]));
     content.append(info);
-  } catch (error) { content.replaceChildren(errorState(t('dashboard.dashboardUnavailable'), t('dashboard.checkPermissionsAndReconnect'))); }
+    watchDashboard(id, charts);
+  } catch (error) { if (byId('dashboard-connection').value === id) content.replaceChildren(errorState(t('dashboard.dashboardUnavailable'), t('dashboard.checkPermissionsAndReconnect'))); }
 }
 
-function dataPanel(title, rows) {
+function dataPanel(title, rows, { spread = '' } = {}) {
   const panel = document.createElement('div'); panel.className = 'data-panel'; const heading = document.createElement('h3'); heading.textContent = title; panel.append(heading);
-  for (const [label, value] of rows.slice(0, 12)) { const row = document.createElement('div'); row.className = 'data-row'; const key = document.createElement('span'); key.textContent = label; const val = document.createElement('strong'); val.textContent = value ?? '—'; row.append(key, val); panel.append(row); }
+  if (spread) panel.classList.add('item-panel', spread);
+  for (const [label, value] of rows) { const row = document.createElement('div'); row.className = 'data-row'; const key = document.createElement('span'); key.textContent = label; const val = document.createElement('strong'); val.textContent = value ?? '—'; row.append(key, val); panel.append(row); }
   return panel;
 }
 
 function indexPanel(id, schema, table, indexes) {
-  const panel = document.createElement('section'); panel.className = 'data-panel';
+  const panel = document.createElement('section'); panel.className = 'data-panel item-panel wide';
   const heading = document.createElement('h3'); heading.textContent = t('table.indexes'); panel.append(heading);
   if (!indexes.length) {
     const empty = document.createElement('div'); empty.className = 'empty-state compact'; empty.textContent = t('table.noIndexes'); panel.append(empty); return panel;
   }
-  for (const index of indexes.slice(0, 12)) {
+  for (const index of indexes) {
     const row = document.createElement('div'); row.className = 'data-row object-definition-row';
     const name = document.createElement('span'); name.textContent = index.name;
     const definition = document.createElement('strong'); definition.textContent = index.definition || '—'; definition.title = index.definition || '';
@@ -3676,7 +3733,7 @@ function tableDataPanel(id, schema, table, { importable = false } = {}) {
 }
 
 function foreignKeyMapPanel(id, rows) {
-  const panel = document.createElement('section'); panel.className = 'data-panel fk-map-panel';
+  const panel = document.createElement('section'); panel.className = 'data-panel item-panel wide fk-map-panel';
   const heading = document.createElement('h3'); heading.textContent = t('table.foreignKeys'); panel.append(heading);
   if (!rows.length) { panel.append(errorState(t('table.noForeignKeys'), t('table.noIncomingOrOutgoingRelationships'))); return panel; }
   for (const row of rows) {
@@ -4294,11 +4351,11 @@ async function openTable(id, schema, table, kind = 'table') {
     const detail = payload.detail; content.replaceChildren(); byId('detail-summary').textContent = t('table.estimatedRows', { count: detail.row_estimate ?? 0 });
     const structure = [];
     if (kind === 'table' && !isReadOnly(id)) structure.push(tableMaintenancePanel(id, schema, table, detail));
-    structure.push(dataPanel(t('table.columns'), (detail.columns || []).map((row) => [row.name, `${row.full_type || row.data_type}${row.is_nullable ? '' : ' · NOT NULL'}${row.is_primary_key ? ' · PK' : ''}`])));
-    structure.push(dataPanel(t('table.constraints'), (detail.constraints || []).map((row) => [row.name, `${row.type}: ${row.definition}`])));
+    structure.push(dataPanel(t('table.columns'), (detail.columns || []).map((row) => [row.name, `${row.full_type || row.data_type}${row.is_nullable ? '' : ' · NOT NULL'}${row.is_primary_key ? ' · PK' : ''}`]), { spread: 'narrow' }));
+    structure.push(dataPanel(t('table.constraints'), (detail.constraints || []).map((row) => [row.name, row.definition || row.type]), { spread: 'wide' }));
     if (kind === 'table') structure.push(indexPanel(id, schema, table, detail.indexes || []));
     structure.push(foreignKeyMapPanel(id, detail.fk_map || []));
-    structure.push(dataPanel(t('table.columnStatistics'), (payload.column_stats || []).map((row) => [row.column, `${row.null_frac == null ? '—' : t('table.nullFraction', { percent: (row.null_frac * 100).toFixed(1) })} · ${row.n_distinct == null ? '—' : t('table.distinctValues', { count: row.n_distinct })}`])));
+    structure.push(dataPanel(t('table.columnStatistics'), (payload.column_stats || []).map((row) => [row.column, `${row.null_frac == null ? '—' : t('table.nullFraction', { percent: (row.null_frac * 100).toFixed(1) })} · ${row.n_distinct == null ? '—' : t('table.distinctValues', { count: row.n_distinct })}`]), { spread: 'narrow' }));
     content.append(...detailSections([
       ['data', t('table.sectionData'), [tableDataPanel(id, schema, table, { importable: kind === 'table' })]],
       ['structure', t('table.sectionStructure'), structure],
@@ -5549,24 +5606,57 @@ function bindActionMenus() {
   }
 }
 
-function bindEditorSplitter() {
-  const splitter = byId('editor-splitter');
-  const panel = splitter.parentElement;
-  const resize = (share) => {
-    const next = Math.round(Math.max(15, Math.min(80, share)));
-    panel.style.setProperty('--editor-share', `${next}%`);
+// A divider moves with the pointer or the arrow keys; a double click restores the default size.
+// `read` turns a pointer position into a size and `apply` receives it already within the limits.
+function bindSplitter(id, { keys: [less, more], step, limits, read, current, apply, reset }) {
+  const splitter = byId(id);
+  const resize = (size) => {
+    const [smallest, largest] = limits();
+    const next = Math.round(Math.max(smallest, Math.min(largest, size)));
+    apply(next);
+    splitter.setAttribute('aria-valuemin', String(smallest));
+    splitter.setAttribute('aria-valuemax', String(largest));
     splitter.setAttribute('aria-valuenow', String(next));
   };
   splitter.addEventListener('pointerdown', (event) => { event.preventDefault(); splitter.setPointerCapture(event.pointerId); });
-  splitter.addEventListener('pointermove', (event) => {
-    if (!splitter.hasPointerCapture(event.pointerId)) return;
-    const bounds = panel.getBoundingClientRect();
-    resize((event.clientY - bounds.top) / bounds.height * 100);
-  });
+  splitter.addEventListener('pointermove', (event) => { if (splitter.hasPointerCapture(event.pointerId)) resize(read(event)); });
   splitter.addEventListener('keydown', (event) => {
-    if (!['ArrowUp', 'ArrowDown'].includes(event.key)) return;
+    if (![less, more].includes(event.key)) return;
     event.preventDefault();
-    resize(Number(splitter.getAttribute('aria-valuenow')) + (event.key === 'ArrowDown' ? 4 : -4));
+    resize(current() + (event.key === more ? step : -step));
+  });
+  splitter.addEventListener('dblclick', () => { reset(); splitter.setAttribute('aria-valuenow', String(Math.round(current()))); });
+}
+
+function bindSplitters() {
+  const pane = byId('object-pane');
+  const root = document.documentElement.style;
+  bindSplitter('object-pane-splitter', {
+    keys: ['ArrowLeft', 'ArrowRight'], step: 20,
+    limits: () => [200, Math.round(Math.min(720, window.innerWidth * 0.5))],
+    read: (event) => event.clientX - pane.getBoundingClientRect().left,
+    current: () => pane.getBoundingClientRect().width,
+    apply: (size) => root.setProperty('--object-pane-width', `${size}px`),
+    reset: () => root.removeProperty('--object-pane-width'),
+  });
+  const query = byId('editor-splitter').parentElement;
+  const share = (bottom) => { const bounds = query.getBoundingClientRect(); return ((bottom - bounds.top) / bounds.height) * 100; };
+  bindSplitter('editor-splitter', {
+    keys: ['ArrowUp', 'ArrowDown'], step: 4,
+    limits: () => [15, 80],
+    read: (event) => share(event.clientY),
+    current: () => share(byId('editor-splitter').getBoundingClientRect().top),
+    apply: (size) => query.style.setProperty('--editor-share', `${size}%`),
+    reset: () => query.style.removeProperty('--editor-share'),
+  });
+  const code = byId('programming-editor');
+  bindSplitter('programming-splitter', {
+    keys: ['ArrowUp', 'ArrowDown'], step: 40,
+    limits: () => [160, 1600],
+    read: (event) => event.clientY - code.getBoundingClientRect().top,
+    current: () => code.getBoundingClientRect().height,
+    apply: (size) => { code.parentElement.classList.add('sized'); code.parentElement.style.setProperty('--code-height', `${size}px`); },
+    reset: () => code.parentElement.classList.remove('sized'),
   });
 }
 
@@ -5686,7 +5776,7 @@ byId('save-sql-file-as').addEventListener('click', () => void saveSqlFile(true))
 byId('connection-switcher').addEventListener('click', openConnectionSwitcher);
 byId('theme-toggle').addEventListener('click', () => document.querySelector(`[data-theme-choice="${document.documentElement.dataset.theme === 'light' ? 'dark' : 'light'}"]`).click());
 bindActionMenus();
-bindEditorSplitter();
+bindSplitters();
 for (const button of document.querySelectorAll('[data-result-section]')) button.addEventListener('click', () => showResultSection(button.dataset.resultSection));
 for (const type of ['keyup', 'pointerup', 'focus', 'select']) byId('sql-editor').addEventListener(type, syncCurrentStatement);
 document.addEventListener('selectionchange', () => { if (document.activeElement === byId('sql-editor')) syncCurrentStatement(); });

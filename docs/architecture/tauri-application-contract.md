@@ -177,6 +177,7 @@ O shell inicial em `src-tauri` expõe:
 | `list_schema_objects` | funções/procedures com assinatura, sequences com definição editável e triggers por schema |
 | `completion_data` | schemas/tabelas/colunas/funções do banco inteiro num round trip, para o autocomplete do Editor SQL |
 | `dashboard` | KPIs, saúde do banco e maiores tabelas |
+| `dashboard_activity` | amostra leve (transações acumuladas e conexões por estado) que o painel lê a cada 5 s, só enquanto está visível; o histórico de 5 minutos fica na memória |
 | `table_detail` | colunas, constraints, índices, FKs, DDL e estatísticas de coluna |
 | `choose_table_import_file` | abrir o seletor nativo para um CSV/TSV/JSON e autorizar o caminho para importação (10 minutos; consumido pela importação) |
 | `preview_table_import` | ler o arquivo autorizado (CSV com delimitador, cabeçalho e vazio→NULL configuráveis; JSON como array de objetos), devolver até 20 linhas, o total, as colunas graváveis da tabela (sem colunas geradas) e o mapeamento sugerido por nome |

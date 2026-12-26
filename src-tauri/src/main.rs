@@ -24,6 +24,7 @@ use draco_app::{
     UpdateStatusView, UpdateTableCellInput,
 };
 use draco_core::assistant::{Provider, Settings};
+use draco_core::postgres::queries::DashboardActivity;
 use serde::{Deserialize, Serialize};
 use tauri::{Manager, State};
 use tauri_plugin_notification::NotificationExt;
@@ -568,6 +569,14 @@ async fn dashboard(
     id: String,
 ) -> Result<DashboardView, CommandError> {
     state.dashboard(&id).await.map_err(Into::into)
+}
+
+#[tauri::command]
+async fn dashboard_activity(
+    state: State<'_, Application>,
+    id: String,
+) -> Result<DashboardActivity, CommandError> {
+    state.dashboard_activity(&id).await.map_err(Into::into)
 }
 
 #[tauri::command]
@@ -1718,6 +1727,7 @@ fn builder() -> tauri::Builder<tauri::Wry> {
             completion_data,
             global_search,
             dashboard,
+            dashboard_activity,
             table_detail,
             browse_table_data,
             update_table_cell,

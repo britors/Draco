@@ -199,6 +199,11 @@ async fn application_boundary_reaches_postgres_for_tauri_views() {
             .expect("list functions, sequences and triggers");
         let dashboard = app.dashboard(&id).await.expect("load dashboard");
         assert!(!dashboard.dashboard.is_null());
+        let before = app.dashboard_activity(&id).await.expect("sample activity");
+        assert!(before.max_conn > 0 && before.server_conn >= 1);
+        assert!(before.active_conn >= 1, "the sampling session is active");
+        let after = app.dashboard_activity(&id).await.expect("sample again");
+        assert!(after.commits >= before.commits);
         let result = app
             .execute_query(&id, "SELECT 1 AS one")
             .await
@@ -691,11 +696,27 @@ async fn table_data_is_sorted_and_filtered_by_the_server() {
                  FROM generate_series(1, 30) g; \
                  INSERT INTO {schema}.items VALUES (31, '50%_off', NULL, NULL, NULL, NULL); \
                  CREATE TABLE {schema}.keyless AS SELECT g AS n, 1 AS same FROM generate_series(1, 30) g; \
-                 CREATE VIEW {schema}.items_view AS SELECT * FROM {schema}.items"
+                 CREATE VIEW {schema}.items_view AS SELECT * FROM {schema}.items; \
+                 CREATE INDEX items_day ON {schema}.items (day); \
+                 CREATE TABLE {schema}.ref_a (item integer REFERENCES {schema}.items); \
+                 CREATE TABLE {schema}.ref_b (item integer REFERENCES {schema}.items)"
             ),
         )
         .await
         .expect("create the fixture");
+
+        // Foreign keys of other tables point at the primary key index and must not repeat it.
+        let detail = app.table_detail(&id, &schema, "items").await.expect("detail").detail;
+        let indexes: Vec<_> = detail["indexes"]
+            .as_array()
+            .expect("indexes")
+            .iter()
+            .map(|index| (index["name"].clone(), index["constraint_name"].clone()))
+            .collect();
+        assert_eq!(
+            indexes,
+            [("items_pkey".into(), "items_pkey".into()), ("items_day".into(), serde_json::Value::Null)]
+        );
 
         let browse = |table: &'static str, offset, limit, sort: Option<(&str, bool)>, filters: Vec<(&str, BrowseOperator, &str)>| {
             let sort = sort.map(|(column, descending)| BrowseSort { column: column.into(), descending });

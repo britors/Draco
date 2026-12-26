@@ -16,7 +16,8 @@ pub async fn get_index_ddl(
              JOIN pg_namespace n ON n.oid = i.relnamespace \
              JOIN pg_index ix ON ix.indexrelid = i.oid \
              JOIN pg_class t ON t.oid = ix.indrelid \
-             LEFT JOIN pg_constraint con ON con.conindid = i.oid \
+             LEFT JOIN pg_constraint con ON con.conindid = i.oid AND con.conrelid = ix.indrelid \
+                  AND con.contype IN ('p', 'u', 'x') \
              WHERE i.relkind = 'i' AND n.nspname = $1 AND t.relname = $2 \
                    AND i.relname = $3",
             &[&schema, &table, &name],
