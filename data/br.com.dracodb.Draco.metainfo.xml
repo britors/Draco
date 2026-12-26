@@ -98,6 +98,12 @@
   </supports>
 
   <releases>
+    <release version="2.3.1" date="2026-12-26">
+      <description>
+        <p>Fixes dialogs that never opened since 2.2.0: confirmations, including deletes and writes in production, table import, routine runs and AI review.</p>
+        <p xml:lang="pt-BR">Corrige diálogos que não abriam desde a 2.2.0: confirmações, inclusive de exclusão e de escrita em produção, importação de tabela, execução de rotinas e revisão por IA.</p>
+      </description>
+    </release>
     <release version="2.3.0" date="2026-10-07">
       <description>
         <p>Experimental: the AI assistant can use any OpenAI-compatible server at a URL you choose, such as Ollama, LM Studio, vLLM or a corporate gateway, so the schema and query samples can stay on your machine. The API key is optional and stays in the system keyring; plain http:// is only accepted for localhost, and redirects are never followed.</p>
