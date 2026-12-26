@@ -298,8 +298,8 @@ pub fn tool_declarations() -> Vec<Value> {
 
 /// Conservative guard for `run_select`/`explain_query`: exactly one read-only statement, no
 /// stacked statements, no locking/write-adjacent clauses. This is a UX safety net against the AI
-/// accidentally trying to run a write through a "read-only" tool — the connection's own Postgres
-/// grants are the real security boundary, not this heuristic.
+/// accidentally trying to run a write through a "read-only" tool. `run_select` also runs in a
+/// `READ ONLY` transaction; the connection's own Postgres grants are the real security boundary.
 pub fn is_read_only_select(sql: &str) -> bool {
     let trimmed = sql.trim();
     let trimmed = trimmed.strip_suffix(';').unwrap_or(trimmed).trim();
@@ -426,14 +426,15 @@ pub async fn run_tool(driver: &PostgresDriver, call: &ToolCall) -> Result<String
                         .into(),
                 ));
             }
-            let mut result = queries::execute_query(driver, &sql).await?;
-            let row_count = result.rows.len();
-            let truncated = row_count > MAX_TOOL_ROWS;
+            // One row past the limit tells whether there was more.
+            let mut result =
+                queries::execute_read_only_query(driver, &sql, MAX_TOOL_ROWS + 1).await?;
+            let truncated = result.rows.len() > MAX_TOOL_ROWS;
             result.rows.truncate(MAX_TOOL_ROWS);
             Ok(serde_json::to_string_pretty(&json!({
                 "columns": result.columns,
                 "rows": result.rows,
-                "row_count": row_count,
+                "row_count": result.rows.len(),
                 "truncated": truncated,
             }))?)
         }

@@ -133,7 +133,7 @@ conexão e o limite diário usa dias UTC.
 driver antes de queries longas para não segurar o mutex do manager durante todo
 o I/O. Queries, scripts, `EXPLAIN`, backup e restore podem registrar um
 `operationId`; o registro deve ser removido ao concluir, falhar ou cancelar.
-Cancelamento de query é direcionado ao PID do backend da operação, evitando
+Cancelamento de query usa o `CancelToken` da sessão da operação, fora do pool, evitando
 cancelar outra query concorrente da mesma conexão.
 
 ## Regras do frontend oficial

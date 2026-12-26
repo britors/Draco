@@ -270,6 +270,7 @@ export default Object.freeze({
   'results.emptyTitle': 'Run a query to see results',
   'results.emptyHint': 'Only the rows in view are rendered — scroll to page through the full result.',
   'results.summary': { one: '{count} row · {ms} ms', other: '{count} rows · {ms} ms' },
+  'results.truncated': 'Showing the first {shown} of {total} rows. Copy and export include only these; use LIMIT or COPY to work with the rest.',
   'results.noRows': 'Statement completed without rows',
   'results.row': 'Row',
   'results.copied': 'Result copied',
@@ -1325,6 +1326,7 @@ export default Object.freeze({
   'error.connection_read_only': 'This connection is read-only. Writes are disabled.',
   'error.write_cancelled': 'The write was not confirmed and did not run.',
   'error.storage_damaged': 'The local file {file} is damaged. Draco left it unchanged and kept a copy ending in .damaged. Repair or remove the file to save again.',
+  'error.connection_busy': 'Every session of this connection is busy. Wait for an operation to finish or cancel one.',
   'error.operation_error': 'The requested operation could not be completed.',
   'error.file_picker_unavailable': 'The native file picker could not be opened.',
 });
