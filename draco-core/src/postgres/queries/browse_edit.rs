@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::error::{CoreError, Result};
@@ -15,6 +15,113 @@ pub struct BrowseResult {
     /// losing `bigint`/`numeric` precision when the result crosses a JavaScript IPC boundary.
     pub rows: Vec<BTreeMap<String, String>>,
     pub total: i64,
+    /// PostgreSQL type of each entry in `columns`.
+    pub column_types: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BrowseSort {
+    pub column: String,
+    #[serde(default)]
+    pub descending: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BrowseOperator {
+    Equals,
+    Contains,
+    GreaterThan,
+    LessThan,
+    IsNull,
+    IsNotNull,
+}
+
+/// One condition on one column; several are combined with `AND`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BrowseFilter {
+    pub column: String,
+    pub operator: BrowseOperator,
+    /// Text as typed by the user, converted by PostgreSQL to the column's type. Ignored by the
+    /// null checks.
+    #[serde(default)]
+    pub value: String,
+}
+
+struct BrowseColumn {
+    name: String,
+    display_type: String,
+    /// Type without its modifier: casting a filter to `varchar(5)` would cut it silently.
+    cast_type: String,
+}
+
+/// Builds the `WHERE` clause and its text parameters, the first of which is `$first_index`.
+fn browse_predicate(
+    filters: &[BrowseFilter],
+    columns: &[BrowseColumn],
+    first_index: usize,
+) -> Result<(String, Vec<String>)> {
+    let mut conditions = Vec::new();
+    let mut params = Vec::new();
+    for filter in filters {
+        let column = columns
+            .iter()
+            .find(|column| column.name == filter.column)
+            .ok_or_else(|| CoreError::Other(format!("unknown column: {}", filter.column)))?;
+        let name = format!("source.{}", quote_ident(&column.name));
+        let index = first_index + params.len();
+        let typed =
+            |operator: &str| format!("{name} {operator} ${index}::text::{}", column.cast_type);
+        let condition = match filter.operator {
+            BrowseOperator::IsNull => format!("{name} IS NULL"),
+            BrowseOperator::IsNotNull => format!("{name} IS NOT NULL"),
+            BrowseOperator::Equals => typed("="),
+            BrowseOperator::GreaterThan => typed(">"),
+            BrowseOperator::LessThan => typed("<"),
+            BrowseOperator::Contains => {
+                format!("strpos(lower({name}::text), lower(${index}::text)) > 0")
+            }
+        };
+        if !matches!(
+            filter.operator,
+            BrowseOperator::IsNull | BrowseOperator::IsNotNull
+        ) {
+            params.push(filter.value.clone());
+        }
+        conditions.push(condition);
+    }
+    let clause = if conditions.is_empty() {
+        String::new()
+    } else {
+        format!(" WHERE {}", conditions.join(" AND "))
+    };
+    Ok((clause, params))
+}
+
+/// Orders by the chosen column and then by something unique, so that a row never shows up on two
+/// pages: the key when there is one, otherwise the row's physical position (tables only).
+fn browse_order(sort: Option<&BrowseSort>, keys: &[String], has_row_position: bool) -> String {
+    let mut terms = Vec::new();
+    if let Some(sort) = sort {
+        let direction = if sort.descending { " DESC" } else { "" };
+        terms.push(format!("source.{}{direction}", quote_ident(&sort.column)));
+    }
+    if keys.is_empty() {
+        if has_row_position {
+            terms.push("source.tableoid, source.ctid".to_string());
+        }
+    } else {
+        terms.extend(
+            keys.iter()
+                .filter(|key| sort.is_none_or(|sort| &sort.column != *key))
+                .map(|key| format!("source.{}", quote_ident(key))),
+        );
+    }
+    if terms.is_empty() {
+        String::new()
+    } else {
+        format!(" ORDER BY {}", terms.join(", "))
+    }
 }
 
 pub async fn browse_table_data(
@@ -24,59 +131,82 @@ pub async fn browse_table_data(
     offset: i64,
     limit: i64,
 ) -> Result<BrowseResult> {
-    browse_table_data_ordered(driver, schema, table, offset, limit, &[]).await
+    browse_table_page(driver, schema, table, offset, limit, &[], None, &[]).await
 }
 
-pub async fn browse_table_data_ordered(
+#[allow(clippy::too_many_arguments)]
+pub async fn browse_table_page(
     driver: &PostgresDriver,
     schema: &str,
     table: &str,
     offset: i64,
     limit: i64,
-    order_by: &[String],
+    keys: &[String],
+    sort: Option<&BrowseSort>,
+    filters: &[BrowseFilter],
 ) -> Result<BrowseResult> {
     let q_schema = quote_ident(schema);
     let q_table = quote_ident(table);
-    let count_rows = driver
-        .query(
-            &format!("SELECT COUNT(*) AS count FROM {q_schema}.{q_table}"),
-            &[],
-        )
-        .await?;
     let column_rows = driver
         .query(
-            "SELECT column_name FROM information_schema.columns \
-             WHERE table_schema = $1 AND table_name = $2 ORDER BY ordinal_position",
+            "SELECT a.attname::text AS name, format_type(a.atttypid, a.atttypmod) AS display_type, \
+                    format_type(a.atttypid, -1) AS cast_type, \
+                    c.relkind IN ('r', 'm', 'p') AS has_row_position \
+             FROM pg_attribute a JOIN pg_class c ON c.oid = a.attrelid \
+             JOIN pg_namespace n ON n.oid = c.relnamespace \
+             WHERE n.nspname = $1 AND c.relname = $2 AND a.attnum > 0 AND NOT a.attisdropped \
+             ORDER BY a.attnum",
             &[&schema, &table],
         )
         .await?;
-    let order_clause = if order_by.is_empty() {
-        String::new()
-    } else {
-        format!(
-            " ORDER BY {}",
-            order_by
-                .iter()
-                .map(|column| quote_ident(column))
-                .collect::<Vec<_>>()
-                .join(", ")
+    let columns: Vec<BrowseColumn> = column_rows
+        .iter()
+        .map(|row| BrowseColumn {
+            name: get_str(row, "name"),
+            display_type: get_str(row, "display_type"),
+            cast_type: get_str(row, "cast_type"),
+        })
+        .collect();
+    let has_row_position = column_rows
+        .first()
+        .and_then(|row| row.try_get::<_, bool>("has_row_position").ok())
+        .unwrap_or(false);
+    if let Some(sort) = sort {
+        if !columns.iter().any(|column| column.name == sort.column) {
+            return Err(CoreError::Other(format!("unknown column: {}", sort.column)));
+        }
+    }
+    let (count_where, filter_values) = browse_predicate(filters, &columns, 1)?;
+    let filter_params: Vec<&(dyn tokio_postgres::types::ToSql + Sync)> = filter_values
+        .iter()
+        .map(|value| value as &(dyn tokio_postgres::types::ToSql + Sync))
+        .collect();
+    let count_rows = driver
+        .query(
+            &format!("SELECT COUNT(*) AS count FROM {q_schema}.{q_table} AS source{count_where}"),
+            &filter_params,
         )
-    };
+        .await?;
+    let (page_where, _) = browse_predicate(filters, &columns, 3)?;
+    let order_clause = browse_order(sort, keys, has_row_position);
+    let mut page_params: Vec<&(dyn tokio_postgres::types::ToSql + Sync)> = vec![&limit, &offset];
+    page_params.extend(&filter_params);
     let rows = driver
         .query(
             &format!(
                 "SELECT (SELECT jsonb_object_agg(cell.key, cell.value::text) \
                          FROM jsonb_each(to_jsonb(source)) AS cell) AS data \
-                 FROM {q_schema}.{q_table} AS source{order_clause} LIMIT $1 OFFSET $2"
+                 FROM {q_schema}.{q_table} AS source{page_where}{order_clause} LIMIT $1 OFFSET $2"
             ),
-            &[&limit, &offset],
+            &page_params,
         )
         .await?;
     Ok(BrowseResult {
-        columns: column_rows
+        column_types: columns
             .iter()
-            .map(|row| get_str(row, "column_name"))
+            .map(|column| column.display_type.clone())
             .collect(),
+        columns: columns.into_iter().map(|column| column.name).collect(),
         rows: rows
             .iter()
             .filter_map(|row| row.try_get::<_, Value>("data").ok())
@@ -343,6 +473,69 @@ pub async fn truncate_table(driver: &PostgresDriver, schema: &str, table: &str) 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn column(name: &str, cast_type: &str) -> BrowseColumn {
+        BrowseColumn {
+            name: name.into(),
+            display_type: cast_type.into(),
+            cast_type: cast_type.into(),
+        }
+    }
+
+    fn filter(column: &str, operator: BrowseOperator, value: &str) -> BrowseFilter {
+        BrowseFilter {
+            column: column.into(),
+            operator,
+            value: value.into(),
+        }
+    }
+
+    #[test]
+    fn filters_send_values_as_parameters_and_quote_columns() {
+        let columns = [column("id", "integer"), column("a\"b", "text")];
+        let (clause, params) = browse_predicate(
+            &[
+                filter("a\"b", BrowseOperator::IsNotNull, "ignored"),
+                filter("id", BrowseOperator::GreaterThan, "1; DROP TABLE x"),
+                filter("a\"b", BrowseOperator::Contains, "50%"),
+            ],
+            &columns,
+            3,
+        )
+        .unwrap();
+        assert_eq!(
+            clause,
+            " WHERE source.\"a\"\"b\" IS NOT NULL AND source.\"id\" > $3::text::integer \
+             AND strpos(lower(source.\"a\"\"b\"::text), lower($4::text)) > 0"
+        );
+        assert_eq!(params, ["1; DROP TABLE x", "50%"]);
+        assert!(
+            browse_predicate(&[filter("x", BrowseOperator::Equals, "1")], &columns, 1).is_err()
+        );
+        assert_eq!(browse_predicate(&[], &columns, 1).unwrap().0, "");
+    }
+
+    #[test]
+    fn pages_always_end_with_a_unique_order_when_there_is_one() {
+        let sort = |column: &str, descending| BrowseSort {
+            column: column.into(),
+            descending,
+        };
+        let keys = ["id".to_string()];
+        assert_eq!(
+            browse_order(Some(&sort("name", true)), &keys, true),
+            " ORDER BY source.\"name\" DESC, source.\"id\""
+        );
+        assert_eq!(
+            browse_order(Some(&sort("id", true)), &keys, true),
+            " ORDER BY source.\"id\" DESC"
+        );
+        assert_eq!(
+            browse_order(Some(&sort("name", false)), &[], true),
+            " ORDER BY source.\"name\", source.tableoid, source.ctid"
+        );
+        assert_eq!(browse_order(None, &[], false), "");
+    }
 
     #[test]
     fn json_key_predicate_uses_parameters_for_names_and_values() {

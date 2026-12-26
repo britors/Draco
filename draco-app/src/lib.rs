@@ -336,6 +336,8 @@ pub struct InsertTableRowInput {
     pub values_json: String,
 }
 
+pub use draco_core::postgres::queries::{BrowseFilter, BrowseOperator, BrowseSort};
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct DeleteTableRowInput {
     pub keys: Vec<TableCellInput>,
@@ -344,6 +346,7 @@ pub struct DeleteTableRowInput {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct BrowseTableView {
     pub columns: Vec<String>,
+    pub column_types: Vec<String>,
     pub rows: Vec<BTreeMap<String, String>>,
     pub primary_key_columns: Vec<String>,
     pub total: i64,
@@ -1410,6 +1413,7 @@ impl Application {
         })
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub async fn browse_table_data(
         &self,
         id: &str,
@@ -1417,6 +1421,8 @@ impl Application {
         table: &str,
         offset: u64,
         limit: u32,
+        sort: Option<BrowseSort>,
+        filters: Vec<BrowseFilter>,
     ) -> Result<BrowseTableView> {
         validate_table_name(schema, table)?;
         if !(1..=200).contains(&limit) {
@@ -1433,17 +1439,27 @@ impl Application {
         })?;
         let (driver, _) = self.connected_driver(id).await?;
         let metadata = table_edit_metadata(&driver, schema, table).await?;
-        let result = queries::browse_table_data_ordered(
+        if let Some(sort) = &sort {
+            validate_table_column(&sort.column, &metadata.columns)?;
+        }
+        for filter in &filters {
+            validate_table_column(&filter.column, &metadata.columns)?;
+        }
+        let result = queries::browse_table_page(
             &driver,
             schema,
             table,
             offset_i64,
             i64::from(limit),
             &metadata.primary_keys,
+            sort.as_ref(),
+            &filters,
         )
-        .await?;
+        .await
+        .map_err(browse_error)?;
         Ok(BrowseTableView {
             columns: result.columns,
+            column_types: result.column_types,
             rows: result.rows,
             primary_key_columns: metadata.primary_keys,
             total: result.total,
@@ -3257,6 +3273,28 @@ async fn table_edit_metadata(
         columns,
         primary_keys,
     })
+}
+
+/// Tells the user when a sort or filter does not suit the column, instead of a generic failure.
+/// Neither the value nor PostgreSQL's message, which repeats it, is included.
+fn browse_error(error: CoreError) -> ApplicationError {
+    let code = match &error {
+        CoreError::Postgres(error) => error.code().map(|code| code.code().to_owned()),
+        _ => None,
+    };
+    match code.as_deref() {
+        // undefined_function: `json` has no `=`, `point` cannot be ordered.
+        Some("42883") => ApplicationError::InvalidInput(Validation::new(
+            "validation.columnTypeDoesNotSupportThis",
+            "This column's type does not support this filter or sort",
+        )),
+        // data_exception: the text is not a valid integer, date, boolean and so on.
+        Some(code) if code.starts_with("22") => ApplicationError::InvalidInput(Validation::new(
+            "validation.filterValueDoesNotMatch",
+            "The filter value does not match the column's type",
+        )),
+        _ => error.into(),
+    }
 }
 
 fn validate_table_name(schema: &str, table: &str) -> Result<()> {

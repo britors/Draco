@@ -61,7 +61,7 @@ A bridge registrada em `src-tauri/src/main.rs` oferece:
 - Explorer com todos os bancos em que a role tem `CONNECT` (cada um abre uma sessão própria,
   `<conexão>::<banco>`) numa árvore única e lazy: conexão, banco, schema, grupos com contagem
   (tabelas, views, funções, procedures, triggers e sequences) e objetos, mais busca global. O
-  detalhe da tabela abre ao lado da árvore. As ações de cada linha ficam no menu de contexto
+  detalhe da tabela abre ao lado da árvore. Os dados dela são ordenados e filtrados no servidor. As ações de cada linha ficam no menu de contexto
   (botão direito, `⋯` ou `Shift+F10`), definido em `explorer-navigation.js`;
 - Editor SQL com abas, seleção/buffer completo, execução de query ou script,
   `EXPLAIN` sem `ANALYZE`, cancelamento por `operationId`, highlighting local e

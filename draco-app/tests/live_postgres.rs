@@ -662,3 +662,115 @@ async fn other_databases_open_as_sessions_of_the_same_connection() {
     dropped.expect("drop the second database");
     removed.expect("remove the temporary connection");
 }
+
+#[tokio::test]
+#[ignore]
+async fn table_data_is_sorted_and_filtered_by_the_server() {
+    use draco_app::{BrowseFilter, BrowseOperator, BrowseSort, BrowseTableView};
+    let password = secrets::get_password(&env("DRACO_TEST_CONN_ID"))
+        .await
+        .expect("source password available in Secret Service");
+    let id = format!("draco-live-browse-{}", std::process::id());
+    let schema = format!("draco_live_browse_{}", std::process::id());
+    let app = Application::new();
+    let scenario = AssertUnwindSafe(async {
+        app.save_connection(live_input(&id, "Live browse", false))
+            .await
+            .expect("save connection");
+        app.connect(&id, &password, 30_000, None, None)
+            .await
+            .expect("connect");
+        app.execute_script(
+            &id,
+            &format!(
+                "CREATE SCHEMA {schema}; CREATE TYPE {schema}.mood AS ENUM ('sad', 'happy'); \
+                 CREATE TABLE {schema}.items (id integer PRIMARY KEY, \"Nome Completo\" varchar(8), \
+                     price numeric(8,2), day date, mood {schema}.mood, extra json); \
+                 INSERT INTO {schema}.items SELECT g, 'Item ' || g % 3, g / 2.0, DATE '2026-01-01' + g, \
+                     CASE WHEN g % 2 = 0 THEN 'sad' ELSE 'happy' END::{schema}.mood, '{{}}' \
+                 FROM generate_series(1, 30) g; \
+                 INSERT INTO {schema}.items VALUES (31, '50%_off', NULL, NULL, NULL, NULL); \
+                 CREATE TABLE {schema}.keyless AS SELECT g AS n, 1 AS same FROM generate_series(1, 30) g; \
+                 CREATE VIEW {schema}.items_view AS SELECT * FROM {schema}.items"
+            ),
+        )
+        .await
+        .expect("create the fixture");
+
+        let browse = |table: &'static str, offset, limit, sort: Option<(&str, bool)>, filters: Vec<(&str, BrowseOperator, &str)>| {
+            let sort = sort.map(|(column, descending)| BrowseSort { column: column.into(), descending });
+            let filters = filters
+                .into_iter()
+                .map(|(column, operator, value)| BrowseFilter { column: column.into(), operator, value: value.into() })
+                .collect();
+            let (app, id, schema) = (&app, &id, &schema);
+            async move { app.browse_table_data(id, schema, table, offset, limit, sort, filters).await }
+        };
+        let ids = |view: &BrowseTableView, column: &str| {
+            view.rows.iter().map(|row| row[column].parse::<i64>().unwrap()).collect::<Vec<_>>()
+        };
+        use BrowseOperator::*;
+
+        let first = browse("items", 0, 3, Some(("price", false)), vec![]).await.unwrap();
+        assert_eq!(ids(&first, "id"), [1, 2, 3]);
+        assert_eq!(first.total, 31);
+        assert_eq!(first.column_types[1..4], ["character varying(8)", "numeric(8,2)", "date"]);
+
+        // Ten rows share each name: the key keeps every row on exactly one page.
+        let mut seen = Vec::new();
+        for page in 0..4 {
+            seen.extend(ids(&browse("items", page * 10, 10, Some(("Nome Completo", true)), vec![]).await.unwrap(), "id"));
+        }
+        seen.sort_unstable();
+        assert_eq!(seen, (1..=31).collect::<Vec<_>>());
+        let mut seen = Vec::new();
+        for page in 0..3 {
+            seen.extend(ids(&browse("keyless", page * 10, 10, Some(("same", false)), vec![]).await.unwrap(), "n"));
+        }
+        seen.sort_unstable();
+        assert_eq!(seen, (1..=30).collect::<Vec<_>>());
+
+        for (filters, expected) in [
+            (vec![("id", Equals, "7")], 1),
+            (vec![("id", GreaterThan, "9"), ("id", LessThan, "12")], 2),
+            (vec![("day", LessThan, "2026-01-04")], 2),
+            (vec![("mood", Equals, "happy")], 15),
+            (vec![("price", IsNull, "")], 1),
+            (vec![("price", IsNotNull, "")], 30),
+            (vec![("Nome Completo", Contains, "ITEM 1")], 10),
+            // LIKE wildcards are plain text, and a value longer than the column is not cut.
+            (vec![("Nome Completo", Contains, "%_")], 1),
+            (vec![("Nome Completo", Equals, "50%_off and more")], 0),
+            (vec![("Nome Completo", Equals, "' OR 1=1 --")], 0),
+        ] {
+            let view = browse("items_view", 0, 200, None, filters.clone()).await.unwrap();
+            assert_eq!((view.total, view.rows.len()), (expected, expected as usize), "{filters:?}");
+        }
+
+        for (sort, filters, key) in [
+            (None, vec![("id", Equals, "abc")], "validation.filterValueDoesNotMatch"),
+            (None, vec![("mood", Equals, "angry")], "validation.filterValueDoesNotMatch"),
+            (None, vec![("extra", Equals, "{}")], "validation.columnTypeDoesNotSupportThis"),
+            (Some(("extra", false)), vec![], "validation.columnTypeDoesNotSupportThis"),
+            (Some(("id; DROP TABLE items", false)), vec![], "validation.columnDoesNotBelongToThe"),
+        ] {
+            match browse("items", 0, 10, sort, filters).await {
+                Err(ApplicationError::InvalidInput(validation)) => assert_eq!(validation.key, key),
+                other => panic!("expected {key}, got {other:?}"),
+            }
+        }
+    })
+    .catch_unwind()
+    .await;
+
+    let cleanup = app
+        .execute_query(&id, &format!("DROP SCHEMA IF EXISTS {schema} CASCADE"))
+        .await;
+    let _ = app.disconnect(&id).await;
+    let removed = app.delete_connection(&id).await;
+    if let Err(panic) = scenario {
+        std::panic::resume_unwind(panic);
+    }
+    cleanup.expect("drop the fixture");
+    removed.expect("remove the temporary connection");
+}

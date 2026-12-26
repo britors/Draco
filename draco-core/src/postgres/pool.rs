@@ -289,6 +289,11 @@ impl PostgresDriver {
             .application_name(app_name)
             .connect_timeout(std::time::Duration::from_secs(10))
             .options(session_options(statement_timeout_ms, conn.read_only));
+        // The driver's default would go on in plain text when the server says it has no TLS, which
+        // is all an attacker on the path needs to answer to skip the certificate check.
+        if matches!(tls_mode, TlsMode::Verify { .. }) {
+            pg_config.ssl_mode(tokio_postgres::config::SslMode::Require);
+        }
         // Through a tunnel the socket goes to the local listener, but the certificate must still
         // be the one of the real server.
         if tunnel.is_some() && matches!(tls_mode, TlsMode::Verify { .. }) {

@@ -121,7 +121,10 @@ Toda falha de comando chega ao frontend como:
 
 - `code` é a categoria estável: `invalid_input`, `connection_not_found`, `connection_not_active`,
   `connection_read_only`, `assistant_error`, `operation_error`, `github_error`, `storage_damaged`, `connection_busy`,
-  `certificate_rejected`, `ca_certificates`, `backend_error` ou `filesystem_error`.
+  `certificate_rejected`, `ca_certificates`, `connection_failed`, `backend_error` ou `filesystem_error`.
+  `connection_failed` (chaves `error.connect.*`) diz por que `connect_stored`, `test_connection` ou
+  `open_database` falhou. Só a mensagem do próprio PostgreSQL vai em `params.detail`; os demais motivos
+  são textos fixos, sem detalhe do driver, caminho ou credencial.
   `storage_damaged` indica um TOML local ilegível: conexões e snippets não são sobrescritos.
 - `key`, quando presente, é uma chave estável dos catálogos em `frontend/dist/locales`; o
   frontend traduz por ela (`errorMessage` em `i18n.js`). Carregam chave: todas as validações
@@ -169,6 +172,7 @@ O shell inicial em `src-tauri` expõe:
 | `list_history` / `delete_history_entry` / `clear_history` | histórico limitado a 50 itens |
 | `list_snippets` / `save_snippet` / `rename_snippet` / `delete_snippet` | snippets nomeados e vinculados à conexão |
 | `list_schemas` / `list_tables` | introspecção lazy do Explorer |
+| `browse_table_data` | página de dados com `sort` e `filters` opcionais: colunas validadas, valores enviados como parâmetros e desempate pela chave primária (ou posição física) |
 | `list_schema_objects` | funções/procedures com assinatura, sequences com definição editável e triggers por schema |
 | `completion_data` | schemas/tabelas/colunas/funções do banco inteiro num round trip, para o autocomplete do Editor SQL |
 | `dashboard` | KPIs, saúde do banco e maiores tabelas |

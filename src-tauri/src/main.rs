@@ -5,18 +5,19 @@ use std::{fs, io};
 
 use draco_app::{
     AdminView, AlterTableInput, AlterTablePreviewView, Application, ApplicationError,
-    AssistantMessageView, AssistantReplyView, BackupFormat, BackupOptionsInput, BrowseTableView,
-    CompletionDataView, ConnectionImportPreviewView, ConnectionImportResultView,
-    ConnectionImportSource, ConnectionInput, ConnectionView, CreateRoleInput, CreateTableInput,
-    CronJobInput, CronJobRunView, CronJobsView, DashboardView, DatabaseView, DeleteTableRowInput,
-    ErdView, ExtensionsView, FileAuthorizationPurpose, FinishedOperation, FunctionDefinitionView,
-    GithubBranch, GithubConnection, GithubPullRequest, GithubRepository, GithubSettings, Health,
-    HistoryView, InsertTableRowInput, OperationOutcome, ParsedConnectionUrlView, PreferencesView,
-    QueryResult, QueryStatsView, ReplicationStatus, RestoreOptionsInput, RoleView, SchemaDiffInput,
-    SchemaDiffView, SchemaObjectView, SchemaView, SearchResultView, SnippetInput, SnippetView,
-    TableDetailView, TableImportFileView, TableImportInput, TableImportPreviewView,
-    TableImportResultView, TableImportSourceInput, TableMaintenanceOperation, TableView,
-    ToolResultView, TriggerInput, UpdateRoleInput, UpdateStatusView, UpdateTableCellInput,
+    AssistantMessageView, AssistantReplyView, BackupFormat, BackupOptionsInput, BrowseFilter,
+    BrowseSort, BrowseTableView, CompletionDataView, ConnectionImportPreviewView,
+    ConnectionImportResultView, ConnectionImportSource, ConnectionInput, ConnectionView,
+    CreateRoleInput, CreateTableInput, CronJobInput, CronJobRunView, CronJobsView, DashboardView,
+    DatabaseView, DeleteTableRowInput, ErdView, ExtensionsView, FileAuthorizationPurpose,
+    FinishedOperation, FunctionDefinitionView, GithubBranch, GithubConnection, GithubPullRequest,
+    GithubRepository, GithubSettings, Health, HistoryView, InsertTableRowInput, OperationOutcome,
+    ParsedConnectionUrlView, PreferencesView, QueryResult, QueryStatsView, ReplicationStatus,
+    RestoreOptionsInput, RoleView, SchemaDiffInput, SchemaDiffView, SchemaObjectView, SchemaView,
+    SearchResultView, SnippetInput, SnippetView, TableDetailView, TableImportFileView,
+    TableImportInput, TableImportPreviewView, TableImportResultView, TableImportSourceInput,
+    TableMaintenanceOperation, TableView, ToolResultView, TriggerInput, UpdateRoleInput,
+    UpdateStatusView, UpdateTableCellInput,
 };
 use draco_core::assistant::{Provider, Settings};
 use serde::{Deserialize, Serialize};
@@ -35,6 +36,67 @@ struct CommandError {
     #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     params: std::collections::BTreeMap<&'static str, String>,
     message: String,
+}
+
+/// Error of a command that opens a connection: says why it failed. What PostgreSQL reported goes in
+/// `detail`; every other reason is a fixed message, without driver, path or credential details.
+fn connection_error(error: ApplicationError) -> CommandError {
+    use draco_core::error::ConnectionFailure;
+    let failure = match &error {
+        ApplicationError::Core(core) if !core.is_certificate_rejected() && !core.is_pool_busy() => {
+            core.connection_failure()
+        }
+        _ => None,
+    };
+    let Some(failure) = failure else {
+        return error.into();
+    };
+    let mut params = std::collections::BTreeMap::new();
+    let (key, message) = match failure {
+        ConnectionFailure::Server(detail) => {
+            params.insert("detail", detail);
+            ("error.connect.server", "PostgreSQL refused the connection")
+        }
+        ConnectionFailure::Refused => (
+            "error.connect.refused",
+            "Nothing answers on this host and port",
+        ),
+        ConnectionFailure::HostNotFound => ("error.connect.hostNotFound", "The host was not found"),
+        ConnectionFailure::TimedOut => (
+            "error.connect.timedOut",
+            "The server did not answer in time",
+        ),
+        ConnectionFailure::Unreachable => (
+            "error.connect.unreachable",
+            "The network cannot reach the host",
+        ),
+        ConnectionFailure::TlsUnsupported => (
+            "error.connect.tlsUnsupported",
+            "The server does not accept TLS",
+        ),
+        ConnectionFailure::Closed => ("error.connect.closed", "The server closed the connection"),
+        ConnectionFailure::SshAuthentication => (
+            "error.connect.sshAuthentication",
+            "The SSH server refused the credentials",
+        ),
+        ConnectionFailure::SshHostKey => {
+            ("error.connect.sshHostKey", "The SSH host key was refused")
+        }
+        ConnectionFailure::SshKeyFile => {
+            ("error.connect.sshKeyFile", "The SSH key could not be used")
+        }
+        ConnectionFailure::Ssh => ("error.connect.ssh", "The SSH tunnel could not be opened"),
+        ConnectionFailure::SecretStore => (
+            "error.connect.secretStore",
+            "The password store did not answer",
+        ),
+    };
+    CommandError {
+        code: "connection_failed",
+        key: Some(key),
+        params,
+        message: message.to_string(),
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -209,7 +271,7 @@ async fn test_connection(
             jump_password.as_deref().filter(|value| !value.is_empty()),
         )
         .await
-        .map_err(Into::into)
+        .map_err(connection_error)
 }
 
 #[tauri::command]
@@ -286,7 +348,7 @@ async fn connect_stored(
     state
         .connect_stored(&id, statement_timeout_ms.unwrap_or(30_000))
         .await
-        .map_err(Into::into)
+        .map_err(connection_error)
 }
 
 #[tauri::command]
@@ -420,7 +482,7 @@ async fn open_database(
     state
         .open_database(&id, &database)
         .await
-        .map_err(Into::into)
+        .map_err(connection_error)
 }
 
 #[tauri::command]
@@ -517,6 +579,7 @@ async fn table_detail(
         .map_err(Into::into)
 }
 
+#[allow(clippy::too_many_arguments)]
 #[tauri::command]
 async fn browse_table_data(
     state: State<'_, Application>,
@@ -525,9 +588,19 @@ async fn browse_table_data(
     table: String,
     offset: u64,
     limit: u32,
+    sort: Option<BrowseSort>,
+    filters: Option<Vec<BrowseFilter>>,
 ) -> Result<BrowseTableView, CommandError> {
     state
-        .browse_table_data(&id, &schema, &table, offset, limit)
+        .browse_table_data(
+            &id,
+            &schema,
+            &table,
+            offset,
+            limit,
+            sort,
+            filters.unwrap_or_default(),
+        )
         .await
         .map_err(Into::into)
 }
@@ -1630,6 +1703,29 @@ mod tests {
             .expect("Tauri builder should initialize");
 
         assert!(app.state::<Application>().health().ready);
+    }
+
+    #[test]
+    fn failed_connections_say_why_without_leaking_details() {
+        use draco_core::error::CoreError;
+        let refused = std::io::Error::from(std::io::ErrorKind::ConnectionRefused);
+        let view = connection_error(ApplicationError::Core(CoreError::Io(refused)));
+        assert_eq!(
+            (view.code, view.key),
+            ("connection_failed", Some("error.connect.refused"))
+        );
+        let view = connection_error(ApplicationError::Core(CoreError::SshAuthentication(
+            "someone".into(),
+        )));
+        assert_eq!(view.key, Some("error.connect.sshAuthentication"));
+        assert!(!serde_json::to_string(&view).unwrap().contains("someone"));
+
+        // Anything else keeps its usual envelope.
+        let view = connection_error(ApplicationError::ConnectionNotFound("x".into()));
+        assert_eq!(view.code, "connection_not_found");
+        let view = connection_error(ApplicationError::Core(CoreError::Other("secret".into())));
+        assert_eq!(view.code, "backend_error");
+        assert!(!serde_json::to_string(&view).unwrap().contains("secret"));
     }
 
     #[test]

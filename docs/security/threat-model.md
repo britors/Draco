@@ -88,6 +88,7 @@ binário vira uma mensagem allowlisted sem revelar a resolução de `PATH`.
 - `ssl_verify` exige certificado válido, emitido para o host configurado e assinado por uma CA do
   sistema ou do arquivo `ssl_ca_path`, que substitui as do sistema. O certificado precisa de SAN; o
   CN é ignorado. Arquivo de CA ilegível ou vazio é erro, nunca volta para o modo sem verificação.
+  Um servidor que responde não ter TLS também é erro nesse modo; a conexão nunca segue em texto puro.
 - Pelo túnel SSH, o certificado é conferido com o host do PostgreSQL, não com `127.0.0.1`.
 - `pg_dump`, `pg_restore` e `psql` recebem `verify-full` e a mesma CA. Sem arquivo de CA, usam
   `sslrootcert=system`, que exige libpq 16 ou mais novo; versões anteriores falham.
