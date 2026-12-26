@@ -43,6 +43,7 @@ export default Object.freeze({
   'connections.savedEyebrow': 'SAVED CONNECTIONS',
   'connections.title': 'Connections',
   'connections.new': 'New connection',
+  'connections.damagedTitle': 'Connections could not be read',
   'connections.emptyTitle': 'No saved connections',
   'connections.emptyHint': 'Add a connection to start exploring PostgreSQL.',
   'connections.favorite': 'Favorite connection',
@@ -254,6 +255,7 @@ export default Object.freeze({
   'query.running': 'Running query…',
   'query.planReady': 'Plan ready',
   'query.completed': 'Completed',
+  'query.transactionRolledBack': 'The SQL left a transaction open, so its changes were rolled back. Each run is independent: put BEGIN and COMMIT in the same script.',
   'query.cancelledDetail': 'Query cancelled.',
   'query.explainFailed': 'EXPLAIN failed. Check the connection and SQL.',
   'query.failed': 'Query failed. Check the connection and SQL.',
@@ -1322,6 +1324,7 @@ export default Object.freeze({
   'error.connection_not_active': 'The connection is not connected.',
   'error.connection_read_only': 'This connection is read-only. Writes are disabled.',
   'error.write_cancelled': 'The write was not confirmed and did not run.',
+  'error.storage_damaged': 'The local file {file} is damaged. Draco left it unchanged and kept a copy ending in .damaged. Repair or remove the file to save again.',
   'error.operation_error': 'The requested operation could not be completed.',
   'error.file_picker_unavailable': 'The native file picker could not be opened.',
 });

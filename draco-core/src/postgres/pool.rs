@@ -1,7 +1,9 @@
-use deadpool_postgres::{Manager, ManagerConfig, Pool, RecyclingMethod, Runtime};
+use deadpool_postgres::{Manager, ManagerConfig, Object, Pool, RecyclingMethod, Runtime};
+use std::collections::HashSet;
 use std::future::Future;
 use std::sync::Arc;
 use tokio::sync::watch;
+use tokio_postgres::error::SqlState;
 use tokio_postgres::types::{ToSql, Type};
 use tokio_postgres::{NoTls, Row, SimpleQueryMessage};
 
@@ -21,11 +23,83 @@ pub struct PostgresDriver {
 }
 
 /// Result of `query_text`: the statement's columns with their types and every row as text
-/// (`None` for SQL `NULL`).
+/// (`None` for SQL `NULL`). Repeated column names are made unique.
 #[derive(Debug, Clone, Default)]
 pub struct TextQueryResult {
     pub columns: Vec<(String, Type)>,
     pub rows: Vec<Vec<Option<String>>>,
+    /// The SQL left a transaction open and it was rolled back.
+    pub rolled_back: bool,
+}
+
+/// Result of a multi-statement script.
+#[derive(Debug)]
+pub struct ScriptResult {
+    pub messages: Vec<SimpleQueryMessage>,
+    /// The SQL left a transaction open and it was rolled back.
+    pub rolled_back: bool,
+}
+
+/// Gives repeated column names a numeric suffix (`id`, `id_2`), because result rows are keyed by
+/// name and a repeated one would replace the earlier value. A suffix never collides with another
+/// column of the same result.
+pub(crate) fn unique_column_names<'a>(names: impl Iterator<Item = &'a str>) -> Vec<String> {
+    let names: Vec<&str> = names.collect();
+    let mut used: HashSet<String> = HashSet::new();
+    names
+        .iter()
+        .map(|name| {
+            let mut unique = name.to_string();
+            let mut suffix = 2;
+            while used.contains(&unique) || (suffix > 2 && names.contains(&unique.as_str())) {
+                unique = format!("{name}_{suffix}");
+                suffix += 1;
+            }
+            used.insert(unique.clone());
+            unique
+        })
+        .collect()
+}
+
+/// Whether `sql` could leave a transaction open. Only `BEGIN` and `START TRANSACTION` open one, so
+/// SQL without either word skips the check in `close_open_transaction`; a false positive only costs
+/// that check.
+fn may_open_transaction(sql: &str) -> bool {
+    let lower = sql.to_ascii_lowercase();
+    lower.contains("begin") || lower.contains("start")
+}
+
+/// Rolls back a transaction that editor SQL left open, before the session returns to the pool.
+/// Otherwise the next operation to reuse the session would run inside it and could report as saved
+/// something that is never committed. Returns whether there was one.
+async fn close_open_transaction(client: Object, sql: &str) -> bool {
+    if !may_open_transaction(sql) {
+        return false;
+    }
+    // Outside a transaction block both timestamps are the arrival of this very statement.
+    let open = match client
+        .simple_query(
+            "SELECT pg_catalog.transaction_timestamp() OPERATOR(pg_catalog.<>) \
+             pg_catalog.statement_timestamp()",
+        )
+        .await
+    {
+        Ok(messages) => messages.iter().any(
+            |message| matches!(message, SimpleQueryMessage::Row(row) if row.get(0) == Some("t")),
+        ),
+        Err(err) => {
+            if err.code() != Some(&SqlState::IN_FAILED_SQL_TRANSACTION) {
+                // The state is unknown, so the session is closed instead of reused.
+                drop(Object::take(client));
+                return false;
+            }
+            true
+        }
+    };
+    if open && client.batch_execute("ROLLBACK").await.is_err() {
+        drop(Object::take(client));
+    }
+    open
 }
 
 async fn text_query(
@@ -33,10 +107,11 @@ async fn text_query(
     sql: &str,
 ) -> std::result::Result<TextQueryResult, tokio_postgres::Error> {
     let statement = client.prepare(sql).await?;
-    let columns: Vec<(String, Type)> = statement
-        .columns()
-        .iter()
-        .map(|column| (column.name().to_string(), column.type_().clone()))
+    let names = unique_column_names(statement.columns().iter().map(|column| column.name()));
+    let columns: Vec<(String, Type)> = names
+        .into_iter()
+        .zip(statement.columns())
+        .map(|(name, column)| (name, column.type_().clone()))
         .collect();
     let rows = client
         .simple_query(sql)
@@ -51,7 +126,11 @@ async fn text_query(
             _ => None,
         })
         .collect();
-    Ok(TextQueryResult { columns, rows })
+    Ok(TextQueryResult {
+        columns,
+        rows,
+        rolled_back: false,
+    })
 }
 
 /// Startup options sent to every session of a driver (and, through `PGOPTIONS`, to the external
@@ -230,9 +309,14 @@ impl PostgresDriver {
     /// Same simple-query protocol as `batch_execute`, but keeps each statement's row/command
     /// data instead of discarding it — used by the query editor's "Run as script" so a
     /// multi-statement buffer still shows a result, not just a side effect.
-    pub async fn simple_query(&self, sql: &str) -> Result<Vec<tokio_postgres::SimpleQueryMessage>> {
+    pub async fn simple_query(&self, sql: &str) -> Result<ScriptResult> {
         let client = self.pool.get().await?;
-        Ok(client.simple_query(sql).await?)
+        let messages = client.simple_query(sql).await;
+        let rolled_back = close_open_transaction(client, sql).await;
+        Ok(ScriptResult {
+            messages: messages?,
+            rolled_back,
+        })
     }
 
     /// Runs a single statement and returns its rows as PostgreSQL's own text output, the same
@@ -243,7 +327,12 @@ impl PostgresDriver {
     /// statements are rejected before anything runs.
     pub async fn query_text(&self, sql: &str) -> Result<TextQueryResult> {
         let client = self.pool.get().await?;
-        Ok(text_query(&client, sql).await?)
+        let result = text_query(&client, sql).await;
+        let rolled_back = close_open_transaction(client, sql).await;
+        Ok(TextQueryResult {
+            rolled_back,
+            ..result?
+        })
     }
 
     /// Cancelable counterpart to `query_text`, used by the query editor.
@@ -257,8 +346,14 @@ impl PostgresDriver {
             .query_one("SELECT pg_backend_pid()", &[])
             .await?
             .get::<_, i32>(0);
-        self.cancelable(backend_pid, text_query(&client, sql), cancel_rx)
-            .await
+        let result = self
+            .cancelable(backend_pid, text_query(&client, sql), cancel_rx)
+            .await;
+        let rolled_back = close_open_transaction(client, sql).await;
+        Ok(TextQueryResult {
+            rolled_back,
+            ..result?
+        })
     }
 
     /// Runs a query on one pooled backend and cancels that backend if the operation receiver is
@@ -283,14 +378,20 @@ impl PostgresDriver {
         &self,
         sql: &str,
         cancel_rx: watch::Receiver<bool>,
-    ) -> Result<Vec<tokio_postgres::SimpleQueryMessage>> {
+    ) -> Result<ScriptResult> {
         let client = self.pool.get().await?;
         let backend_pid = client
             .query_one("SELECT pg_backend_pid()", &[])
             .await?
             .get::<_, i32>(0);
-        self.cancelable(backend_pid, client.simple_query(sql), cancel_rx)
-            .await
+        let messages = self
+            .cancelable(backend_pid, client.simple_query(sql), cancel_rx)
+            .await;
+        let rolled_back = close_open_transaction(client, sql).await;
+        Ok(ScriptResult {
+            messages: messages?,
+            rolled_back,
+        })
     }
 
     /// Drives `operation` to completion, cancelling `backend_pid` if the receiver is signalled
@@ -384,4 +485,30 @@ pub async fn test_connection_with_ssh(
     .await?;
     driver.disconnect().await;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn repeated_column_names_become_unique_without_colliding() {
+        let unique = |names: &[&str]| unique_column_names(names.iter().copied());
+        assert_eq!(unique(&["id", "name"]), ["id", "name"]);
+        assert_eq!(unique(&["id", "id", "id"]), ["id", "id_2", "id_3"]);
+        assert_eq!(unique(&["id", "id", "id_2"]), ["id", "id_3", "id_2"]);
+        assert_eq!(unique(&["id_2", "id", "id"]), ["id_2", "id", "id_3"]);
+        assert_eq!(
+            unique(&["?column?", "?column?"]),
+            ["?column?", "?column?_2"]
+        );
+    }
+
+    #[test]
+    fn only_sql_that_can_open_a_transaction_is_checked() {
+        assert!(may_open_transaction("BEGIN; UPDATE t SET a = 1"));
+        assert!(may_open_transaction("start transaction"));
+        assert!(!may_open_transaction("SELECT * FROM t"));
+        assert!(!may_open_transaction("COMMIT"));
+    }
 }

@@ -813,6 +813,10 @@ function renderConnections() {
   const list = byId('connection-list');
   list.replaceChildren();
   byId('connection-count').textContent = t('connections.count', { count: state.connections.length });
+  if (state.connectionsError) {
+    list.append(errorState(t('connections.damagedTitle'), errorMessage(state.connectionsError, t)));
+    return;
+  }
   if (!state.connections.length) {
     const empty = document.createElement('div');
     empty.className = 'empty-state';
@@ -909,7 +913,14 @@ function hideForm() {
 }
 
 async function refreshConnections() {
-  state.connections = await invoke('list_connections');
+  state.connectionsError = null;
+  try {
+    state.connections = await invoke('list_connections');
+  } catch (error) {
+    if (error?.code !== 'storage_damaged') throw error;
+    state.connections = [];
+    state.connectionsError = error;
+  }
   renderConnections();
   renderExplorerConnections();
   renderQueryConnections();
@@ -1128,7 +1139,7 @@ async function saveCurrentConnection(event) {
     hideForm();
     await refreshConnections();
   } catch (error) {
-    setStatus(t('connectionForm.saveFailed'), 'error');
+    setStatus(error?.code === 'storage_damaged' ? errorMessage(error, t) : t('connectionForm.saveFailed'), 'error');
   }
 }
 
@@ -2339,6 +2350,7 @@ async function runProgrammingDefinition() {
     resultView.textContent = result.columns?.length
       ? [result.columns.join(' | '), ...(result.rows || []).map((row) => result.columns.map((column) => displayCell(row[column])).join(' | '))].join('\n')
       : t('programming.executionCompletedWithoutAResult');
+    if (result.rolled_back) summary.textContent += ` · ${t('query.transactionRolledBack')}`;
     byId('programming-run-status').textContent = t('programming.completed');
     closeProgrammingRunDialog();
   } catch (error) {
@@ -3980,6 +3992,7 @@ async function runQuery(mode = 'query') {
     const command = explain ? 'execute_explain' : script ? 'execute_script' : 'execute_query';
     const result = await invoke(command, { id, sql, operationId: state.currentQueryOperationId });
     renderResult(result);
+    if (result.rolled_back) byId('result-error').textContent = t('query.transactionRolledBack');
     byId('query-status').textContent = explain ? t('query.planReady') : t('query.completed');
     reportOperationFinished(operationKind, 'succeeded', startedAt);
   } catch (error) {
