@@ -22,3 +22,16 @@ export function groupSchemaObjects(objects = []) {
     sequences: objects.filter((object) => object.kind === 'sequence'),
   };
 }
+
+// Databases shown under a connected connection. `sessions` are the open connections, whose ids
+// tell which databases are already open.
+export function explorerDatabases(databases = [], sessions = [], selectedId = null) {
+  const open = new Set(sessions.filter((session) => session.state === 'connected').map((session) => session.id));
+  return databases.map((database) => ({
+    name: database.name,
+    sessionId: database.session_id,
+    current: database.current,
+    open: open.has(database.session_id),
+    selected: database.session_id === selectedId,
+  }));
+}

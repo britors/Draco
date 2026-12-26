@@ -12,7 +12,9 @@ use std::time::Instant;
 
 use draco_core::assistant;
 pub use draco_core::connection::ConnectionEnvironment;
-use draco_core::connection::{validate_connection, DbConnection, DbConnectionDraft};
+use draco_core::connection::{
+    database_session_id, split_session_id, validate_connection, DbConnection, DbConnectionDraft,
+};
 use draco_core::error::CoreError;
 use draco_core::github;
 pub use draco_core::github::{GithubBranch, GithubConnection, GithubPullRequest, GithubRepository};
@@ -149,6 +151,8 @@ impl From<ConnectionStatus> for ConnectionState {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ConnectionView {
     pub id: String,
+    /// The saved connection this session was opened from, when it is a session in another database.
+    pub parent_id: Option<String>,
     pub label: String,
     pub host: String,
     pub port: u16,
@@ -200,6 +204,16 @@ pub struct ConnectionInput {
     pub environment: Option<ConnectionEnvironment>,
     #[serde(default)]
     pub read_only: bool,
+}
+
+/// A database the connection's role may open.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DatabaseView {
+    pub name: String,
+    /// The database the saved connection itself uses.
+    pub current: bool,
+    /// Connection id of the session in this database, valid once it is open.
+    pub session_id: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -820,8 +834,63 @@ impl Application {
         let manager = self.manager.lock().await;
         Ok(store::list_connections()
             .into_iter()
+            .flat_map(|conn| {
+                let sessions = manager.database_sessions(&conn.id);
+                std::iter::once(conn).chain(sessions)
+            })
             .map(|conn| self.view_for(&manager, conn))
             .collect())
+    }
+
+    /// Databases of the server that the connection's role may open. `id` may be the saved
+    /// connection or one of its database sessions.
+    pub async fn list_databases(&self, id: &str) -> Result<Vec<DatabaseView>> {
+        let (driver, conn) = self.connected_context(split_session_id(id).0).await?;
+        Ok(queries::get_accessible_databases(&driver)
+            .await?
+            .into_iter()
+            .map(|name| {
+                let current = name == conn.database;
+                DatabaseView {
+                    session_id: if current {
+                        conn.id.clone()
+                    } else {
+                        database_session_id(&conn.id, &name)
+                    },
+                    current,
+                    name,
+                }
+            })
+            .collect())
+    }
+
+    /// Opens a session in another database of a connected connection, with the same credentials
+    /// and SSH tunnel. An open one is returned as is.
+    pub async fn open_database(&self, id: &str, database: &str) -> Result<ConnectionView> {
+        let connection_id = split_session_id(id).0;
+        let target = self
+            .list_databases(connection_id)
+            .await?
+            .into_iter()
+            .find(|view| view.name == database)
+            .ok_or_else(|| {
+                ApplicationError::ConnectionNotFound(database_session_id(connection_id, database))
+            })?;
+        if let Ok((_, conn)) = self.connected_context(&target.session_id).await {
+            let manager = self.manager.lock().await;
+            return Ok(self.view_for(&manager, conn));
+        }
+        let (parent, conn) = self.connected_context(connection_id).await?;
+        let conn = conn.for_database(database);
+        let password = secrets::get_password(connection_id).await?;
+        let driver = parent.connect_database(&conn, &password).await?;
+        let mut manager = self.manager.lock().await;
+        if !manager.add_database_session(conn.clone(), driver) {
+            return Err(ApplicationError::ConnectionNotActive(
+                connection_id.to_string(),
+            ));
+        }
+        Ok(self.view_for(&manager, conn))
     }
 
     pub async fn save_connection(&self, input: ConnectionInput) -> Result<ConnectionView> {
@@ -902,6 +971,9 @@ impl Application {
     }
 
     pub async fn delete_connection(&self, id: &str) -> Result<()> {
+        if split_session_id(id).1.is_some() {
+            return Err(ApplicationError::ConnectionNotFound(id.to_string()));
+        }
         {
             let mut manager = self.manager.lock().await;
             if manager.get(id).is_none() {
@@ -954,6 +1026,9 @@ impl Application {
         id: &str,
         statement_timeout_ms: u32,
     ) -> Result<ConnectionView> {
+        if let (connection_id, Some(database)) = split_session_id(id) {
+            return self.open_database(connection_id, database).await;
+        }
         let (ssh_enabled, has_jump_host) = {
             let manager = self.manager.lock().await;
             let managed = manager
@@ -2319,7 +2394,7 @@ impl Application {
             )));
         }
         let (driver, conn) = self.connected_context(id).await?;
-        let password = secrets::get_password(id).await?;
+        let password = secrets::get_password(split_session_id(id).0).await?;
         let cancel_rx = self.register_operation(operation_id).await?;
         let (events_tx, mut events_rx) = mpsc::unbounded_channel();
         let operation_id_owned = operation_id.to_string();
@@ -2549,8 +2624,13 @@ impl Application {
 
     fn view_for(&self, manager: &ConnectionManager, conn: DbConnection) -> ConnectionView {
         let managed = manager.get(&conn.id);
+        let parent_id = match split_session_id(&conn.id) {
+            (parent, Some(_)) => Some(parent.to_string()),
+            _ => None,
+        };
         ConnectionView {
             id: conn.id,
+            parent_id,
             label: conn.label,
             host: conn.host,
             port: conn.port,
@@ -3434,6 +3514,12 @@ impl ConnectionInput {
 }
 
 fn validate_input(input: &ConnectionInput) -> Result<()> {
+    // A database session is derived from a saved connection and is never saved itself.
+    if let Some(id) = &input.id {
+        if split_session_id(id).1.is_some() {
+            return Err(ApplicationError::ConnectionNotFound(id.clone()));
+        }
+    }
     let draft = DbConnectionDraft {
         label: input.label.clone(),
         host: input.host.clone(),

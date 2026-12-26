@@ -164,6 +164,8 @@ summary { cursor: pointer; font-size: 12px; }
 .tree-group { margin-top: 12px; }
 .tree-group-title { padding: 5px 10px; color: #858692; font-size: 11px; text-transform: uppercase; letter-spacing: .1em; }
 .tree-children { padding-left: 13px; }
+.explorer-database { display: flex; align-items: center; gap: 4px; }
+.explorer-database .tree-item { flex: 1; min-width: 0; }
 .query-workspace-nav, .admin-workspace-nav { display: flex; align-items: center; gap: 5px; margin-top: 38px; padding: 4px; border: 1px solid var(--color-border); border-radius: var(--radius-md); background: var(--color-surface); }
 .query-workspace-tab, .admin-workspace-tab { padding: 8px 14px; border: 0; border-radius: var(--radius-sm); color: var(--color-text-muted); background: transparent; cursor: pointer; }
 .query-workspace-tab:hover, .query-workspace-tab.active, .admin-workspace-tab:hover, .admin-workspace-tab.active { color: var(--color-action-soft); background: var(--color-surface-raised); }

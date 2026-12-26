@@ -19,6 +19,7 @@ use crate::postgres::tunnel::SshTunnel;
 pub struct PostgresDriver {
     pool: Pool,
     app_name: String,
+    statement_timeout_ms: u32,
     tunnel: Option<Arc<SshTunnel>>,
     external_host: String,
     external_port: u16,
@@ -59,6 +60,12 @@ pub struct ScriptResult {
 /// Most rows kept in memory for one editor result. The rest is read and discarded, not cancelled,
 /// so a statement that writes and returns rows still completes.
 pub const MAX_RESULT_ROWS: usize = 10_000;
+
+/// Pool size of a connection's own database.
+const MAX_CONNECTIONS: usize = 5;
+
+/// Pool size of each other database opened from a connection.
+const MAX_DATABASE_CONNECTIONS: usize = 2;
 
 /// How long an operation waits for one of the pool's connections before giving up.
 const POOL_WAIT_TIMEOUT: Duration = Duration::from_secs(15);
@@ -222,8 +229,6 @@ impl PostgresDriver {
         ssh_password: Option<&str>,
         jump_password: Option<&str>,
     ) -> Result<Self> {
-        let tls_mode = conn.tls_mode();
-        let tls = tls::make_connector(&tls_mode)?;
         let tunnel = if conn.ssh_enabled {
             Some(Arc::new(
                 SshTunnel::open(conn, ssh_password, jump_password).await?,
@@ -231,7 +236,41 @@ impl PostgresDriver {
         } else {
             None
         };
+        Self::open(
+            conn,
+            password,
+            statement_timeout_ms,
+            app_name,
+            tunnel,
+            MAX_CONNECTIONS,
+        )
+        .await
+    }
 
+    /// Opens a session in another database of the same server, through the same SSH tunnel and
+    /// with the same timeout, but with a smaller pool.
+    pub async fn connect_database(&self, conn: &DbConnection, password: &str) -> Result<Self> {
+        Self::open(
+            conn,
+            password,
+            self.statement_timeout_ms,
+            &self.app_name,
+            self.tunnel.clone(),
+            MAX_DATABASE_CONNECTIONS,
+        )
+        .await
+    }
+
+    async fn open(
+        conn: &DbConnection,
+        password: &str,
+        statement_timeout_ms: u32,
+        app_name: &str,
+        tunnel: Option<Arc<SshTunnel>>,
+        max_connections: usize,
+    ) -> Result<Self> {
+        let tls_mode = conn.tls_mode();
+        let tls = tls::make_connector(&tls_mode)?;
         let (host, port) = match &tunnel {
             Some(t) => ("127.0.0.1".to_string(), t.local_port),
             None => (conn.host.clone(), conn.port),
@@ -271,7 +310,7 @@ impl PostgresDriver {
         };
 
         let pool = Pool::builder(manager)
-            .max_size(5)
+            .max_size(max_connections)
             .wait_timeout(Some(POOL_WAIT_TIMEOUT))
             .runtime(Runtime::Tokio1)
             .build()?;
@@ -284,6 +323,7 @@ impl PostgresDriver {
         Ok(Self {
             pool,
             app_name: app_name.to_string(),
+            statement_timeout_ms,
             tunnel,
             external_host: host,
             external_port: port,
@@ -301,9 +341,6 @@ impl PostgresDriver {
 
     pub async fn disconnect(&self) {
         self.pool.close();
-        if let Some(tunnel) = &self.tunnel {
-            tunnel.close();
-        }
     }
 
     pub async fn query(&self, sql: &str, params: &[&(dyn ToSql + Sync)]) -> Result<Vec<Row>> {
@@ -537,7 +574,8 @@ impl PostgresDriver {
     pub async fn cancel_active(&self) -> Result<()> {
         self.query(
             "SELECT pg_cancel_backend(pid) FROM pg_stat_activity \
-             WHERE application_name = $1 AND state = 'active' AND pid <> pg_backend_pid()",
+             WHERE application_name = $1 AND datname = current_database() \
+             AND state = 'active' AND pid <> pg_backend_pid()",
             &[&self.app_name],
         )
         .await?;
