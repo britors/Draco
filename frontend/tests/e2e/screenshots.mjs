@@ -180,13 +180,15 @@ async function selectConnection(session, selectId) {
 async function openExplorerSchema(session) {
   await session.click('[data-view="explorer"]');
   await session.waitFor('the Explorer connection', `
-    const [label] = arguments;
-    const item = [...document.querySelectorAll('#explorer-connections button')]
+    const [label, schema] = arguments;
+    // Already open: clicking the connection again would collapse it.
+    if (document.querySelector('.tree-group[data-schema="' + schema + '"]')) return true;
+    const item = [...document.querySelectorAll('#explorer-tree button')]
       .find((button) => button.textContent.includes(label));
     if (!item) return false;
     item.click();
     return true;
-  `, CONNECTION_LABEL);
+  `, CONNECTION_LABEL, SCHEMA);
   await session.waitFor('the store schema', `
     const button = document.querySelector('.tree-group[data-schema="' + arguments[0] + '"] > .tree-item');
     if (!button) return false;
@@ -244,7 +246,7 @@ try {
     return true;
   `, SCHEMA, 'orders');
   await session.waitFor('the table detail', `
-    if (document.getElementById('view-table-detail').hidden) return false;
+    if (document.getElementById('detail-panel').hidden) return false;
     const content = document.getElementById('detail-content');
     return content.textContent.includes('CREATE TABLE') && content.querySelectorAll('.table-data-grid tbody tr').length > 0;
   `);

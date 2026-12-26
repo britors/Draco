@@ -118,7 +118,6 @@ test('Explorer exposes local object creators and validated definition editors', 
   assert.match(app, /function editSequenceDefinition/);
   assert.match(app, /function editIndexDefinition/);
   assert.match(app, /function explorerFolder/);
-  assert.match(app, /explorerFolder\(children, t\('nav\.programming'\)\)/);
   assert.match(app, /CREATE OR REPLACE TRIGGER/);
   assert.match(app, /result\.destructive/);
   assert.match(app, /t\('tableEditor\.referencesMustUseSchemaTable'/);
@@ -126,12 +125,10 @@ test('Explorer exposes local object creators and validated definition editors', 
   assert.match(style, /\.object-dialog \{/);
   assert.match(style, /\.column-editor-row \{/);
   assert.match(style, /\.definition-editor:focus/);
-  assert.match(app, /className = 'tree-table-row'/);
+  assert.match(style, /\.tree-object-row \{ display: grid; grid-template-columns: minmax\(0, 1fr\) auto;/);
   assert.match(app, /preserveExplorer: true/);
-  assert.match(app, /closest\('\.tree-object-row, \.tree-table-row'\)/);
   assert.match(app, /options\.onApplied\?\.\(input\.new_table_name\)/);
   assert.match(app, /filterExplorerTree\(\);/);
-  assert.match(style, /\.tree-table-row \{ display: grid; grid-template-columns: minmax\(0, 1fr\) auto;/);
   assert.match(style, /\.tree-folder-toggle:focus-visible/);
   assert.match(style, /\.object-definition-row \{/);
   assert.match(app, /t\('table\.managedByConstraint'/);
@@ -174,12 +171,11 @@ test('GitHub source control is configured in Preferences and available in the Pr
 });
 
 test('table detail browses safely and edits rows only through complete primary keys', () => {
-  assert.match(index, /id="back-to-explorer"/);
-  assert.match(app, /function rememberExplorerState/);
-  assert.match(app, /function returnToExplorer/);
-  assert.match(app, /byId\('explorer-filter'\)\.value = state\.explorerFilter/);
-  assert.match(app, /workspace\.scrollTop = explorerReturnState\.scrollTop/);
-  assert.match(app, /byId\('back-to-explorer'\)\.addEventListener\('click', returnToExplorer\)/);
+  // The detail sits beside the tree, so there is no separate view to come back from.
+  assert.match(index, /id="explorer-tree" class="tree-pane"><\/div><div id="explorer-detail"/);
+  assert.doesNotMatch(index, /view-table-detail/);
+  assert.match(app, /request !== explorerDetailRequest/);
+  assert.match(app, /pane\.scrollTop = scrollTop/);
   assert.match(app, /function tableDataPanel/);
   assert.match(app, /limit: pageSize/);
   assert.match(app, /primary_key_columns/);
@@ -220,11 +216,11 @@ test('query tabs can be renamed and closed, and always leave at least one tab op
 });
 
 test('connecting refreshes every connection dropdown, not just the connection list and Explorer', () => {
-  const connectBody = app.match(/async function connect\(id\) \{[\s\S]*?\n\}/)[0];
+  const connectBody = app.match(/async function connect\(id, stay = false\) \{[\s\S]*?\n\}/)[0];
   assert.match(connectBody, /renderQueryConnections\(\);/, 'Query connection select must refresh after connecting or the new session never appears there');
   assert.match(connectBody, /renderAdvancedConnections\(\);/, 'Dashboard/Admin/Backup/Assistant selects must refresh after connecting');
   assert.match(connectBody, /byId\('dashboard-connection'\)\.value = id;/, 'A successful connection should select its dashboard');
-  assert.match(connectBody, /switchView\('dashboard'\);/, 'A successful connection should open its dashboard');
+  assert.match(connectBody, /if \(!stay\) switchView\('dashboard'\);/, 'A successful connection should open its dashboard, except from the Explorer tree');
 });
 
 test('connection environment and read-only mode guard every database write', async () => {
@@ -363,8 +359,6 @@ test('dark visual system is local and has explicit loading/error/empty surfaces'
   assert.match(app, /request !== state\.explorerConnectionRequest/);
   assert.match(app, /invoke\('list_tables', \{ id, schema: schemaName \}\)/);
   assert.match(app, /invoke\('list_schema_objects', \{ id, schema: schemaName \}\)/);
-  assert.match(app, /explorerFolder\(children, t\('nav\.programming'\)\)/);
-  assert.match(app, /explorerSection\(children, t\('explorer\.sequences'\)\)/);
   assert.match(app, /groupSchemaObjects\(objects\)/);
   assert.match(app, /function openSchemaObject/);
   assert.match(app, /function advanceSequence/);
@@ -373,12 +367,11 @@ test('dark visual system is local and has explicit loading/error/empty surfaces'
   assert.match(en['sequence.resetConfirm'], /Existing table values are not checked/);
   assert.match(app, /function renderExplorerExtensions/);
   assert.match(app, /openSqlInNewTab\(sql, id, object\.name\)/);
-  assert.match(app, /item\.addEventListener\('click', \(\) => openSchemaObject\(id, schemaName, object\)\)/);
   assert.match(app, /invoke\('list_extensions', \{ id \}\)/);
   assert.doesNotMatch(app, /:scope/);
   assert.match(app, /state\.explorerFilter/);
   assert.match(app, /formatEstimatedRows/);
-  assert.match(app, /table\.estimated_rows/);
+  assert.match(app, /object\.estimated_rows/);
   assert.match(app, /t\('palette\.searchingDatabase'/);
   assert.match(en['palette.searchingDatabase'], /Searching database/);
   assert.match(app, /newQueryTab/);

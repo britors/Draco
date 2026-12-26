@@ -23,6 +23,50 @@ export function groupSchemaObjects(objects = []) {
   };
 }
 
+// Copied names are quoted only when PostgreSQL needs it.
+export function qualifiedName(schema, name) {
+  return [schema, name].map((part) => (/^[a-z_][a-z0-9_]*$/.test(part) ? part : quoteSqlIdentifier(part))).join('.');
+}
+
+export function tableSelectSql(schema, table) {
+  return `SELECT *\nFROM ${quoteSqlIdentifier(schema)}.${quoteSqlIdentifier(table)}\nLIMIT 100;`;
+}
+
+const SCHEMA_GROUPS = ['table', 'view', 'function', 'procedure', 'trigger', 'sequence'];
+
+// Only the kinds the schema really has, always in the same order.
+export function schemaGroups(tables = [], objects = []) {
+  const entries = [...tables, ...objects];
+  return SCHEMA_GROUPS
+    .map((kind) => ({ kind, items: entries.filter((entry) => entry.kind === kind) }))
+    .filter((group) => group.items.length);
+}
+
+// Actions of an Explorer row; `null` separates groups. Writes are disabled on read-only connections
+// and objects owned by an extension cannot be deleted.
+export function explorerMenuActions(kind, { readOnly = false, extension = false, open = false, current = false } = {}) {
+  const write = (id, options = {}) => ({ id, disabled: readOnly, ...options });
+  const remove = { id: 'delete', disabled: readOnly || extension, danger: true };
+  const edit = { id: 'editDefinition' };
+  switch (kind) {
+    case 'table':
+      return [{ id: 'viewData' }, { id: 'selectSql' }, { id: 'copyName' }, null, write('import'), write('editStructure'), write('maintenance')];
+    case 'view':
+      return [{ id: 'viewData' }, { id: 'selectSql' }, { id: 'copyName' }, null, edit];
+    case 'trigger':
+      return [{ id: 'viewTable' }, { id: 'copyName' }, null, edit, remove];
+    case 'sequence':
+      return [{ id: 'openSql' }, { id: 'copyName' }, null, write('sequenceNext'), write('sequenceReset', { danger: true }), edit];
+    case 'function':
+    case 'procedure':
+      return [{ id: 'openSql' }, { id: 'copyName' }, null, edit, remove];
+    case 'database':
+      return [{ id: 'openEditor' }, { id: 'backup' }, { id: 'refresh', disabled: !open }, null, { id: 'close', disabled: !open || current }];
+    default:
+      return [];
+  }
+}
+
 // Databases shown under a connected connection. `sessions` are the open connections, whose ids
 // tell which databases are already open.
 export function explorerDatabases(databases = [], sessions = [], selectedId = null) {
