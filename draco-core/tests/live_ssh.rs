@@ -143,6 +143,10 @@ async fn rejects_wrong_ssh_password() {
         result.is_err(),
         "a wrong SSH password unexpectedly opened a tunnel"
     );
+    assert_eq!(
+        result.err().unwrap().connection_failure(),
+        Some(draco_core::error::ConnectionFailure::SshAuthentication)
+    );
 }
 
 #[tokio::test]
@@ -156,4 +160,8 @@ async fn rejects_changed_host_key() {
     let result =
         PostgresDriver::connect(&conn, &password, 3_000, "draco-live-ssh", Some(&ssh), None).await;
     assert!(result.is_err(), "a changed SSH host key was accepted");
+    assert_eq!(
+        result.err().unwrap().connection_failure(),
+        Some(draco_core::error::ConnectionFailure::SshHostKey)
+    );
 }

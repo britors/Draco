@@ -4,6 +4,7 @@ import { applySuggestion, buildCompletionIndex, suggest } from './sql-autocomple
 import { visibleRange } from './virtual-list.js';
 import { explorerDatabases, explorerMenuActions, groupSchemaObjects, qualifiedName, schemaGroups, schemaObjectSql, tableSelectSql } from './explorer-navigation.js';
 import { openContextMenu } from './context-menu.js';
+import { nextTableSort, TABLE_FILTER_OPERATORS, tableFilterLabel, tableFilterNeedsValue } from './table-view.js';
 import { clampResultColumnWidth } from './result-columns.js';
 import { AI_QUERY_REVIEW_FOCUSES, buildAiQueryReviewMessage } from './ai-query-review.js';
 import { assembleFunctionDdl, formatFunctionParameters, parseFunctionParameters, sliceFunctionDdl } from './function-ddl.js';
@@ -895,6 +896,13 @@ function renderConnections() {
     remove.addEventListener('click', () => deleteConnection(connection.id));
     actions.append(connectButton, edit, remove);
     card.append(meta, actions, detail);
+    if (connection.state === 'error' && connection.error) {
+      const failure = document.createElement('div');
+      failure.className = 'connection-error';
+      failure.setAttribute('role', 'alert');
+      failure.textContent = connection.error;
+      card.append(failure);
+    }
     list.append(card);
   }
 }
@@ -965,7 +973,7 @@ async function refreshConnections() {
 
 // Only failures the user can fix in the form are detailed; the rest keeps the generic message.
 function connectionErrorMessage(error, fallbackKey) {
-  const explained = ['certificate_rejected', 'ca_certificates', 'invalid_input'].includes(error?.code);
+  const explained = ['connection_failed', 'certificate_rejected', 'ca_certificates', 'invalid_input', 'connection_not_found', 'connection_busy', 'storage_damaged'].includes(error?.code);
   return explained ? errorMessage(error, t) : t(fallbackKey);
 }
 
@@ -1413,7 +1421,7 @@ async function openDatabase(id, database) {
   } catch (error) {
     if (request !== state.explorerConnectionRequest) return null;
     byId('explorer-status').textContent = connectionById(state.selectedConnectionId)?.label || '';
-    await showAlert(t('explorer.openDatabaseFailedHint'), t('explorer.openDatabaseFailed', { name: database }));
+    await showAlert(connectionErrorMessage(error, 'explorer.openDatabaseFailedHint'), t('explorer.openDatabaseFailed', { name: database }));
     return null;
   }
 }
@@ -3210,6 +3218,8 @@ function tableDataPanel(id, schema, table, { importable = false } = {}) {
   let offset = 0;
   let requestSequence = 0;
   let loading = false;
+  let sort = null;
+  let filters = [];
   const panel = document.createElement('section'); panel.className = 'data-panel table-data-panel';
   const heading = document.createElement('div'); heading.className = 'table-data-heading';
   const headingCopy = document.createElement('div');
@@ -3230,13 +3240,21 @@ function tableDataPanel(id, schema, table, { importable = false } = {}) {
   controls.append(insert, importButton, refresh, previous, next); heading.append(headingCopy, controls);
   const status = document.createElement('div'); status.className = 'form-status table-data-status'; status.setAttribute('role', 'status');
   const grid = document.createElement('div'); grid.className = 'table-data-grid';
-  panel.append(heading, status, grid);
+  const filterBar = document.createElement('form'); filterBar.className = 'table-filter-bar';
+  const filterColumn = document.createElement('select'); filterColumn.setAttribute('aria-label', t('table.filterColumn'));
+  const filterOperator = document.createElement('select'); filterOperator.setAttribute('aria-label', t('table.filterOperator'));
+  for (const operator of TABLE_FILTER_OPERATORS) filterOperator.append(new Option(t(`table.operator.${operator}`), operator));
+  const filterValue = document.createElement('input'); filterValue.autocomplete = 'off'; filterValue.placeholder = t('table.filterValue'); filterValue.setAttribute('aria-label', t('table.filterValue'));
+  const addFilter = document.createElement('button'); addFilter.className = 'button small'; addFilter.type = 'submit'; addFilter.textContent = t('table.filter');
+  const chips = document.createElement('div'); chips.className = 'table-filter-chips';
+  filterBar.append(filterColumn, filterOperator, filterValue, addFilter, chips);
+  panel.append(heading, filterBar, status, grid);
   let canPrevious = false;
   let canNext = false;
 
   const setLoading = (value) => {
     loading = value;
-    insert.disabled = value; refresh.disabled = value;
+    insert.disabled = value; refresh.disabled = value; addFilter.disabled = value;
     previous.disabled = value || !canPrevious; next.disabled = value || !canNext;
   };
   const rowKeys = (row, primaryKeys) => primaryKeys.map((column) => ({ column, value_json: row[column] }));
@@ -3245,16 +3263,50 @@ function tableDataPanel(id, schema, table, { importable = false } = {}) {
     catch { await showAlert(t('table.jsonRequired', { context }), t('table.invalidJson')); return undefined; }
   };
 
-  const loadPage = async () => {
-    if (loading) return;
+  const renderFilters = () => {
+    chips.replaceChildren(...filters.map((filter) => {
+      const chip = document.createElement('button'); chip.type = 'button'; chip.className = 'table-filter-chip';
+      const label = tableFilterLabel(filter, t(`table.operator.${filter.operator}`));
+      chip.textContent = `${label} ×`; chip.title = t('table.removeFilter', { filter: label }); chip.setAttribute('aria-label', chip.title);
+      chip.addEventListener('click', () => void changeView({ filters: filters.filter((item) => item !== filter) }));
+      return chip;
+    }));
+  };
+  // Goes back to the first page. When the server refuses the change, the previous view stays.
+  const changeView = async (change) => {
+    if (loading) return false;
+    const before = { sort, filters, offset };
+    ({ sort, filters } = { sort, filters, ...change });
+    offset = 0;
+    const accepted = await loadPage(before);
+    renderFilters();
+    return accepted;
+  };
+  const headerCell = (column, type, isKey) => {
+    const cell = document.createElement('th'); cell.scope = 'col';
+    const direction = sort?.column === column ? (sort.descending ? 'descending' : 'ascending') : 'none';
+    cell.setAttribute('aria-sort', direction);
+    const button = document.createElement('button'); button.type = 'button'; button.className = 'table-sort-button'; button.title = t('table.sortBy', { column });
+    const name = document.createElement('span'); name.textContent = `${column}${{ ascending: ' ▲', descending: ' ▼', none: '' }[direction]}`;
+    const detail = document.createElement('small'); detail.textContent = `${isKey ? '[PK] ' : ''}${type || ''}`;
+    button.append(name, detail);
+    button.addEventListener('click', () => void changeView({ sort: nextTableSort(sort, column) }));
+    cell.append(button);
+    return cell;
+  };
+
+  // `before` is the view to go back to when a new sort or filter is refused.
+  const loadPage = async (before = null) => {
+    if (loading) return false;
     const request = ++requestSequence;
     setLoading(true); status.textContent = t('table.loadingRows'); status.className = 'form-status table-data-status';
     try {
-      const result = await invoke('browse_table_data', { id, schema, table, offset, limit: pageSize });
-      if (request !== requestSequence || !panel.isConnected) return;
+      const result = await invoke('browse_table_data', { id, schema, table, offset, limit: pageSize, sort, filters });
+      if (request !== requestSequence || !panel.isConnected) return false;
       const columns = result.columns || [];
       const rows = result.rows || [];
       const primaryKeys = result.primary_key_columns || [];
+      if (filterColumn.options.length !== columns.length) filterColumn.replaceChildren(...columns.map((column) => new Option(column, column)));
       const editable = primaryKeys.length > 0 && !readOnly;
       const first = result.total ? offset + 1 : 0;
       const last = Math.min(offset + rows.length, result.total);
@@ -3263,10 +3315,10 @@ function tableDataPanel(id, schema, table, { importable = false } = {}) {
       canNext = offset + rows.length < result.total;
       status.textContent = '';
       grid.replaceChildren();
-      if (!rows.length) { grid.append(errorState(t('table.noRows'), t('table.insertARowOrRefresh'))); return; }
+      if (!rows.length) { grid.append(filters.length ? errorState(t('table.noMatches'), t('table.noMatchesHint')) : errorState(t('table.noRows'), t('table.insertARowOrRefresh'))); return true; }
       const tableElement = document.createElement('table');
       const head = document.createElement('thead'); const header = document.createElement('tr');
-      for (const column of columns) { const cell = document.createElement('th'); cell.scope = 'col'; cell.textContent = column; header.append(cell); }
+      for (const [index, column] of columns.entries()) header.append(headerCell(column, result.column_types?.[index], primaryKeys.includes(column)));
       if (editable) { const actions = document.createElement('th'); actions.scope = 'col'; actions.textContent = t('table.actions'); header.append(actions); }
       head.append(header); tableElement.append(head);
       const body = document.createElement('tbody');
@@ -3316,11 +3368,18 @@ function tableDataPanel(id, schema, table, { importable = false } = {}) {
         body.append(tr);
       }
       tableElement.append(body); grid.append(tableElement);
+      return true;
     } catch (error) {
-      if (request !== requestSequence || !panel.isConnected) return;
+      if (request !== requestSequence || !panel.isConnected) return false;
+      if (before && error?.key?.startsWith('validation.')) {
+        ({ sort, filters, offset } = before);
+        status.textContent = errorMessage(error, t); status.className = 'form-status table-data-status error';
+        return false;
+      }
       summary.textContent = t('table.rowsUnavailable');
       grid.replaceChildren(errorState(t('table.couldNotLoadTableData'), t('table.checkTablePermissionsAndRefresh')));
       status.textContent = errorMessage(error, t, 'table.couldNotLoadTableData'); status.className = 'form-status table-data-status error';
+      return false;
     } finally {
       if (request === requestSequence) setLoading(false);
     }
@@ -3339,6 +3398,15 @@ function tableDataPanel(id, schema, table, { importable = false } = {}) {
     } catch (error) {
       status.textContent = errorMessage(error, t, 'table.couldNotInsertTheRow'); status.className = 'form-status table-data-status error'; setLoading(false);
     }
+  });
+  const syncFilterValue = () => { filterValue.disabled = !tableFilterNeedsValue(filterOperator.value); };
+  filterOperator.addEventListener('change', syncFilterValue);
+  filterBar.addEventListener('submit', async (event) => {
+    event.preventDefault();
+    if (!filterColumn.value) return;
+    const operator = filterOperator.value;
+    const filter = { column: filterColumn.value, operator, value: tableFilterNeedsValue(operator) ? filterValue.value : '' };
+    if (await changeView({ filters: [...filters, filter] })) filterValue.value = '';
   });
   refresh.addEventListener('click', () => void loadPage());
   previous.addEventListener('click', () => { offset = Math.max(0, offset - pageSize); void loadPage(); });
@@ -4806,7 +4874,7 @@ async function openExplorer(id) {
   const current = state.connections.find((item) => item.id === id);
   if (current?.state !== 'connected') {
     byId('explorer-status').textContent = t('explorer.connectFailed');
-    renderExplorerRetry(id, t('explorer.connectFailedTitle'), t('explorer.connectFailedHint'));
+    renderExplorerRetry(id, t('explorer.connectFailedTitle'), current?.error || t('explorer.connectFailedHint'));
     return;
   }
   byId('explorer-status').textContent = current.label;

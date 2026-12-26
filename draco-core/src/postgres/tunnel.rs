@@ -95,9 +95,7 @@ async fn authenticate(
             .await?
     };
     if !ok.success() {
-        return Err(CoreError::Other(format!(
-            "SSH authentication failed for {user}"
-        )));
+        return Err(CoreError::SshAuthentication(user.to_string()));
     }
     Ok(())
 }
