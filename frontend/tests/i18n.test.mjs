@@ -78,7 +78,7 @@ test('every key referenced by the shell and app.js exists in the catalog', () =>
   assert.ok(staticKeys.length > 20);
   for (const key of [...htmlKeys, ...staticKeys]) assert.ok(Object.hasOwn(english, key), `missing catalog key ${key}`);
   // Keys built at runtime from fixed enumerations.
-  for (const view of ['connections', 'explorer', 'programming', 'dashboard', 'admin', 'assistant', 'query', 'preferences', 'table-detail', 'erd']) {
+  for (const view of ['connections', 'explorer', 'programming', 'dashboard', 'admin', 'assistant', 'query', 'preferences', 'erd']) {
     assert.ok(Object.hasOwn(english, `nav.${view}`), `missing nav.${view}`);
   }
   for (const kind of ['function', 'procedure', 'trigger', 'view', 'sequence', 'index', 'table']) {

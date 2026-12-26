@@ -2,7 +2,8 @@ import { resultRowToText, resultToTsv, serializeResult } from './result-export.j
 import { highlightSqlIncremental } from './sql-highlight.js';
 import { applySuggestion, buildCompletionIndex, suggest } from './sql-autocomplete.js';
 import { visibleRange } from './virtual-list.js';
-import { explorerDatabases, groupSchemaObjects, schemaObjectSql } from './explorer-navigation.js';
+import { explorerDatabases, explorerMenuActions, groupSchemaObjects, qualifiedName, schemaGroups, schemaObjectSql, tableSelectSql } from './explorer-navigation.js';
+import { openContextMenu } from './context-menu.js';
 import { clampResultColumnWidth } from './result-columns.js';
 import { AI_QUERY_REVIEW_FOCUSES, buildAiQueryReviewMessage } from './ai-query-review.js';
 import { assembleFunctionDdl, formatFunctionParameters, parseFunctionParameters, sliceFunctionDdl } from './function-ddl.js';
@@ -944,11 +945,16 @@ async function refreshConnections() {
   for (const id of Object.keys(state.databases)) {
     if (connectionById(id)?.state !== 'connected') delete state.databases[id];
   }
+  for (const id of explorerTrees.keys()) {
+    if (connectionById(id)?.state !== 'connected') explorerTrees.delete(id);
+  }
+  if (explorerDetail && connectionById(explorerDetail.id)?.state !== 'connected') {
+    clearExplorerDetail(t('explorer.sessionClosed'), t('explorer.sessionClosedHint'));
+  }
   if (state.selectedConnectionId && !connectionById(state.selectedConnectionId)) {
     state.selectedConnectionId = null;
     state.selectedSchema = null;
     byId('explorer-status').textContent = '';
-    byId('explorer-tree').replaceChildren(errorState(t('explorer.sessionClosed'), t('explorer.sessionClosedHint')));
     updateExplorerObjectActions();
   }
   renderConnections();
@@ -963,7 +969,8 @@ function connectionErrorMessage(error, fallbackKey) {
   return explained ? errorMessage(error, t) : t(fallbackKey);
 }
 
-async function connect(id) {
+// `stay` keeps the current view: expanding a connection in the Explorer must not leave the tree.
+async function connect(id, stay = false) {
   const connection = state.connections.find((item) => item.id === id);
   if (!connection) return;
   connection.state = 'connecting';
@@ -977,7 +984,7 @@ async function connect(id) {
     renderQueryConnections();
     renderAdvancedConnections();
     byId('dashboard-connection').value = id; syncConnectionMarkers();
-    switchView('dashboard');
+    if (!stay) switchView('dashboard');
   } catch (error) {
     connection.state = 'error';
     connection.error = connectionErrorMessage(error, 'connections.connectionFailed');
@@ -1178,20 +1185,66 @@ async function saveCurrentConnection(event) {
   }
 }
 
+// Each open session keeps its schemas in one element, moved into place whenever the tree is drawn
+// again. That is what lets several databases stay expanded at once.
+const explorerTrees = new Map();
+// Collapsed rows, as `connection:<id>` or `session:<id>`.
+const explorerCollapsed = new Set();
+// What each row can do: `menu()` returns its context menu and `toggle(open)` expands or collapses it.
+const explorerRows = new WeakMap();
+
+function explorerTree(id) {
+  let tree = explorerTrees.get(id);
+  if (!tree) {
+    tree = document.createElement('div');
+    tree.className = 'tree-children explorer-schemas';
+    tree.dataset.session = id;
+    explorerTrees.set(id, tree);
+  }
+  return tree;
+}
+
+function setExplorerCollapsed(key, collapsed) {
+  if (collapsed) explorerCollapsed.add(key); else explorerCollapsed.delete(key);
+  renderExplorerConnections();
+}
+
+function treeMarker(expanded) {
+  const marker = document.createElement('span');
+  marker.className = 'tree-folder-marker';
+  marker.setAttribute('aria-hidden', 'true');
+  marker.textContent = expanded ? '▾' : '▸';
+  return marker;
+}
+
 function renderExplorerConnections() {
-  const pane = byId('explorer-connections');
+  const pane = byId('explorer-tree');
+  const { scrollTop } = pane;
+  const focused = pane.contains(document.activeElement) ? document.activeElement : null;
   pane.replaceChildren();
   const selectedParent = connectionById(state.selectedConnectionId)?.parent_id;
   for (const connection of savedConnections()) {
+    const key = `connection:${connection.id}`;
+    const selected = [state.selectedConnectionId, selectedParent].includes(connection.id);
+    const databases = connection.state === 'connected' && state.databases[connection.id];
+    const loaded = Boolean(databases) || explorerTrees.has(connection.id);
+    const expanded = loaded && !explorerCollapsed.has(key);
     const item = document.createElement('button');
     item.type = 'button';
-    item.className = `tree-item ${[state.selectedConnectionId, selectedParent].includes(connection.id) ? 'selected' : ''}`;
+    item.className = `tree-item ${selected ? 'selected' : ''}`;
+    item.dataset.treeKey = key;
+    item.setAttribute('aria-expanded', String(expanded));
     const name = document.createElement('span');
+    name.className = 'tree-item-label';
     name.textContent = connection.label;
-    item.append(name, ...connectionBadges(connection));
-    item.addEventListener('click', () => openExplorer(connection.id));
+    item.append(treeMarker(expanded), name, ...connectionBadges(connection));
+    const toggle = (open) => (loaded ? setExplorerCollapsed(key, !open) : openExplorer(connection.id));
+    item.addEventListener('click', () => (selected && loaded ? toggle(!expanded) : selectExplorerSession(connection.id)));
+    explorerRows.set(item, { toggle });
     pane.append(item);
-    if (connection.state === 'connected' && state.databases[connection.id]) pane.append(explorerDatabaseList(connection));
+    if (!expanded) continue;
+    if (databases) pane.append(explorerDatabaseList(connection));
+    else pane.append(explorerTree(connection.id));
   }
   if (!savedConnections().length) {
     const empty = document.createElement('div');
@@ -1199,6 +1252,9 @@ function renderExplorerConnections() {
     empty.textContent = t('explorer.noConnections');
     pane.append(empty);
   }
+  pane.scrollTop = scrollTop;
+  if (focused?.isConnected) focused.focus({ preventScroll: true });
+  else if (focused) [...pane.querySelectorAll('[data-tree-key]')].find((item) => item.dataset.treeKey === focused.dataset.treeKey)?.focus({ preventScroll: true });
 }
 
 function explorerDatabaseList(connection) {
@@ -1207,37 +1263,127 @@ function explorerDatabaseList(connection) {
   list.setAttribute('role', 'group');
   list.setAttribute('aria-label', t('explorer.databasesOf', { name: connection.label }));
   for (const database of explorerDatabases(state.databases[connection.id], state.connections, state.selectedConnectionId)) {
+    const key = `session:${database.sessionId}`;
+    const loaded = database.open && explorerTrees.has(database.sessionId);
+    const expanded = loaded && !explorerCollapsed.has(key);
     const row = document.createElement('div');
     row.className = 'explorer-database';
     const item = document.createElement('button');
     item.type = 'button';
     item.className = `tree-item ${database.selected ? 'selected' : ''}`;
+    item.dataset.treeKey = key;
+    item.setAttribute('aria-expanded', String(expanded));
     if (database.selected) item.setAttribute('aria-current', 'true');
     const name = document.createElement('span');
     name.className = 'tree-item-label';
     name.textContent = database.name;
     name.title = database.name;
-    item.append(name);
+    item.append(treeMarker(expanded), name);
     if (database.current || database.open) {
       const marker = document.createElement('small');
       marker.textContent = t(database.current ? 'explorer.databaseCurrent' : 'explorer.databaseOpen');
       item.append(marker);
     }
-    item.addEventListener('click', () => (database.open ? openExplorer(database.sessionId) : openDatabase(connection.id, database.name)));
+    const open = () => (database.open ? selectExplorerSession(database.sessionId) : openDatabase(connection.id, database.name));
+    const toggle = (expand) => (loaded ? setExplorerCollapsed(key, !expand) : open());
+    item.addEventListener('click', () => (database.selected && loaded ? toggle(!expanded) : open()));
     row.append(item);
-    if (database.open && !database.current) {
-      const close = document.createElement('button');
-      close.type = 'button';
-      close.className = 'button small';
-      close.textContent = '×';
-      close.title = t('explorer.closeDatabase', { name: database.name });
-      close.setAttribute('aria-label', close.title);
-      close.addEventListener('click', () => void disconnect(database.sessionId));
-      row.append(close);
-    }
+    addExplorerMenu(row, item, () => databaseMenu(connection, database), database.name, toggle);
     list.append(row);
+    if (expanded) list.append(explorerTree(database.sessionId));
   }
   return list;
+}
+
+function databaseMenu(connection, database) {
+  const session = async () => (database.open ? database.sessionId : openDatabase(connection.id, database.name));
+  const run = {
+    openEditor: async () => { const id = await session(); if (id) openSqlInNewTab('', id, database.name); },
+    backup: async () => { const id = await session(); if (id) openBackupForConnection(id); },
+    refresh: () => openExplorer(database.sessionId),
+    close: () => disconnect(database.sessionId),
+  };
+  return explorerMenu('database', { open: database.open, current: database.current }, run);
+}
+
+function explorerMenu(kind, options, run) {
+  return explorerMenuActions(kind, options).map((item) => item && {
+    label: t(`explorer.menu.${item.id}`), disabled: item.disabled, danger: item.danger, action: () => void run[item.id](),
+  });
+}
+
+// Adds the visible "⋯" button; right click and Shift+F10 open the same menu.
+function addExplorerMenu(row, item, menu, name, toggle = null) {
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.className = 'button small tree-menu-button';
+  button.textContent = '⋯';
+  button.title = t('explorer.menuFor', { name });
+  button.setAttribute('aria-label', button.title);
+  button.setAttribute('aria-haspopup', 'menu');
+  row.append(button);
+  explorerRows.set(item, { menu, toggle, name });
+}
+
+function openExplorerMenu(item, x = null, y = null) {
+  const row = explorerRows.get(item);
+  if (!row?.menu) return false;
+  const bounds = item.getBoundingClientRect();
+  openContextMenu({
+    x: x ?? bounds.left + 24, y: y ?? bounds.bottom, label: t('explorer.menuFor', { name: row.name }), items: row.menu(), returnFocus: item,
+  });
+  return true;
+}
+
+function explorerRowItem(target) {
+  return target.closest('.tree-item') || target.closest('.explorer-database, .tree-object-row')?.querySelector('.tree-item');
+}
+
+// Arrows walk the visible rows; right and left expand, collapse or go to the parent. Visibility comes
+// from `hidden`, not from layout: measuring thousands of off-screen rows takes seconds.
+function handleExplorerKeydown(event) {
+  const item = event.target.closest('.tree-item, .tree-folder-toggle');
+  if (!item) return;
+  if (event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10')) {
+    if (openExplorerMenu(item)) event.preventDefault();
+    return;
+  }
+  if (event.ctrlKey || event.altKey || event.metaKey || event.shiftKey) return;
+  const expanded = item.getAttribute('aria-expanded');
+  const step = { ArrowDown: 1, ArrowUp: -1 }[event.key] || (event.key === 'ArrowRight' && expanded === 'true' ? 1 : 0);
+  if (step) {
+    const items = [...byId('explorer-tree').querySelectorAll('.tree-item, .tree-folder-toggle')].filter((node) => !node.closest('[hidden]'));
+    items[items.indexOf(item) + step]?.focus();
+  } else if (event.key === 'ArrowRight' && expanded === 'false') {
+    void explorerRows.get(item)?.toggle(true);
+  } else if (event.key === 'ArrowLeft' && expanded === 'true') {
+    void explorerRows.get(item)?.toggle(false);
+  } else if (event.key === 'ArrowLeft') {
+    const parent = item.closest('.tree-children, .tree-folder-children')?.previousElementSibling;
+    (parent?.matches('button') ? parent : parent?.querySelector('.tree-item'))?.focus();
+  } else return;
+  event.preventDefault();
+}
+
+// Goes to an already loaded session without reading its schemas again.
+async function selectExplorerSession(id) {
+  if (explorerTrees.get(id)?.dataset.loaded !== 'true') { await openExplorer(id); return; }
+  if (state.selectedConnectionId !== id) selectExplorerSchema(id, null);
+  explorerCollapsed.delete(`session:${id}`);
+  explorerCollapsed.delete(`connection:${connectionById(id)?.parent_id || id}`);
+  renderExplorerConnections();
+}
+
+// The toolbar creates objects in the last schema used.
+function selectExplorerSchema(id, schema) {
+  const changed = state.selectedConnectionId !== id;
+  if (changed) ++state.explorerConnectionRequest;
+  state.selectedConnectionId = id;
+  state.selectedSchema = schema;
+  byId('explorer-status').textContent = connectionById(id)?.label || '';
+  byId('open-erd').disabled = !schema;
+  updateExplorerObjectActions();
+  if (changed) renderExplorerConnections();
 }
 
 // The list is an addition to the Explorer: when it cannot be read, the connection's own database
@@ -1245,12 +1391,11 @@ function explorerDatabaseList(connection) {
 async function loadExplorerDatabases(id) {
   try {
     state.databases[id] = await invoke('list_databases', { id });
-  } catch {
-    delete state.databases[id];
-  }
+  } catch { /* keeps the list already shown, if any */ }
   renderExplorerConnections();
 }
 
+// Returns the new session's id, or null when the server refuses it.
 async function openDatabase(id, database) {
   const request = ++state.explorerConnectionRequest;
   byId('explorer-status').textContent = t('explorer.openingDatabase', { name: database });
@@ -1262,12 +1407,14 @@ async function openDatabase(id, database) {
     state.connections = others;
     renderQueryConnections();
     renderAdvancedConnections();
-    if (request !== state.explorerConnectionRequest) { renderExplorerConnections(); return; }
+    if (request !== state.explorerConnectionRequest) { renderExplorerConnections(); return session.id; }
     await openExplorer(session.id);
+    return session.id;
   } catch (error) {
-    if (request !== state.explorerConnectionRequest) return;
+    if (request !== state.explorerConnectionRequest) return null;
     byId('explorer-status').textContent = connectionById(state.selectedConnectionId)?.label || '';
     await showAlert(t('explorer.openDatabaseFailedHint'), t('explorer.openDatabaseFailed', { name: database }));
+    return null;
   }
 }
 
@@ -3769,38 +3916,41 @@ async function loadAdmin(id) {
   if (replicationResult.status === 'fulfilled') scheduleReplicationRefresh(id); else stopReplicationRefresh();
 }
 
-let explorerReturnState = null;
 
-function rememberExplorerState() {
-  if (byId('view-explorer').hidden) return;
-  const workspace = document.querySelector('.workspace-content');
-  explorerReturnState = {
-    focus: document.activeElement instanceof HTMLElement ? document.activeElement : null,
-    scrollTop: workspace?.scrollTop || 0,
-  };
+// Table shown beside the tree, as `{ id, schema, table }`.
+let explorerDetail = null;
+let explorerDetailRequest = 0;
+
+function clearExplorerDetail(title, hint) {
+  ++explorerDetailRequest;
+  explorerDetail = null;
+  byId('detail-panel').hidden = true;
+  byId('detail-empty').hidden = false;
+  byId('detail-empty').replaceChildren(...errorState(title, hint).childNodes);
+  markExplorerDetail();
 }
 
-function restoreExplorerState() {
-  byId('explorer-filter').value = state.explorerFilter;
-  filterExplorerTree();
-  const workspace = document.querySelector('.workspace-content');
-  if (workspace && explorerReturnState) workspace.scrollTop = explorerReturnState.scrollTop;
-  const focus = explorerReturnState?.focus;
-  if (focus?.isConnected && !focus.hidden) focus.focus();
-  else byId('explorer-filter').focus();
-}
-
-function returnToExplorer() {
-  switchView('explorer');
-  restoreExplorerState();
+function markExplorerDetail() {
+  for (const item of byId('explorer-tree').querySelectorAll('.tree-item[data-table]')) {
+    const shown = Boolean(explorerDetail) && item.dataset.table === explorerDetail.table && item.dataset.schema === explorerDetail.schema
+      && item.closest('.explorer-schemas')?.dataset.session === explorerDetail.id;
+    item.classList.toggle('selected', shown);
+    if (shown) item.setAttribute('aria-current', 'true'); else item.removeAttribute('aria-current');
+  }
 }
 
 async function openTable(id, schema, table, kind = 'table') {
-  rememberExplorerState();
-  switchView('table-detail'); byId('detail-title').textContent = table; byId('detail-title').append(...connectionBadges(connectionById(id))); byId('detail-eyebrow').textContent = `${schema.toUpperCase()} · ${kind === 'view' ? t('table.viewDetailEyebrow') : t('table.tableDetailEyebrow')}`; byId('detail-summary').textContent = t('erd.loading');
+  const request = ++explorerDetailRequest;
+  explorerDetail = { id, schema, table };
+  switchView('explorer');
+  markExplorerDetail();
+  byId('detail-empty').hidden = true; byId('detail-panel').hidden = false; byId('explorer-detail').scrollTop = 0;
+  byId('detail-title').textContent = table; byId('detail-title').append(...connectionBadges(connectionById(id))); byId('detail-eyebrow').textContent = `${schema.toUpperCase()} · ${kind === 'view' ? t('table.viewDetailEyebrow') : t('table.tableDetailEyebrow')}`; byId('detail-summary').textContent = t('erd.loading');
   const content = byId('detail-content'); content.replaceChildren(errorState(t('table.loadingTableDetail'), ''));
   try {
-    const payload = await invoke('table_detail', { id, schema, table }); const detail = payload.detail; content.replaceChildren(); byId('detail-summary').textContent = t('table.estimatedRows', { count: detail.row_estimate ?? 0 });
+    const payload = await invoke('table_detail', { id, schema, table });
+    if (request !== explorerDetailRequest) return;
+    const detail = payload.detail; content.replaceChildren(); byId('detail-summary').textContent = t('table.estimatedRows', { count: detail.row_estimate ?? 0 });
     if (kind === 'table' && !isReadOnly(id)) content.append(tableMaintenancePanel(id, schema, table, detail));
     content.append(tableDataPanel(id, schema, table, { importable: kind === 'table' }));
     content.append(dataPanel(t('table.columns'), (detail.columns || []).map((row) => [row.name, `${row.full_type || row.data_type}${row.is_nullable ? '' : ' · NOT NULL'}${row.is_primary_key ? ' · PK' : ''}`])));
@@ -3809,7 +3959,7 @@ async function openTable(id, schema, table, kind = 'table') {
     content.append(foreignKeyMapPanel(id, detail.fk_map || []));
     content.append(dataPanel(t('table.columnStatistics'), (payload.column_stats || []).map((row) => [row.column, `${row.null_frac == null ? '—' : t('table.nullFraction', { percent: (row.null_frac * 100).toFixed(1) })} · ${row.n_distinct == null ? '—' : t('table.distinctValues', { count: row.n_distinct })}`])));
     content.append(codePanel('DDL', payload.ddl));
-  } catch (error) { content.replaceChildren(errorState(t('table.tableDetailUnavailable'), t('table.theObjectMayHaveBeen'))); }
+  } catch (error) { if (request === explorerDetailRequest) content.replaceChildren(errorState(t('table.tableDetailUnavailable'), t('table.theObjectMayHaveBeen'))); }
 }
 
 async function openErd() {
@@ -4337,28 +4487,20 @@ async function openSchemaDiffInEditor() {
 function filterExplorerTree() {
   const query = state.explorerFilter.trim().toLowerCase();
   for (const group of byId('explorer-tree').querySelectorAll('.tree-group')) {
-    const schemaButton = group.querySelector('.tree-item');
-    const children = group.querySelector('.tree-children');
-    const tableItems = children ? children.querySelectorAll('.tree-item') : [];
-    const schemaMatches = schemaButton?.textContent.toLowerCase().includes(query);
-    let tableMatches = false;
-    for (const item of tableItems) {
-      const matches = !query || item.textContent.toLowerCase().includes(query);
-      const row = item.closest('.tree-object-row, .tree-table-row');
-      if (row) row.hidden = !matches; else item.hidden = !matches;
-      tableMatches ||= matches;
+    const schemaMatches = group.dataset.label.toLowerCase().includes(query);
+    let itemMatches = false;
+    for (const row of group.querySelectorAll('.tree-object-row')) {
+      row.hidden = Boolean(query) && !row.textContent.toLowerCase().includes(query);
+      itemMatches ||= !row.hidden;
     }
-    for (const folder of children?.querySelectorAll('.tree-folder') || []) {
-      const hasMatch = [...folder.querySelectorAll('.tree-item')].some((item) => !item.closest('.tree-object-row')?.hidden);
+    for (const folder of group.querySelectorAll('.tree-folder')) {
+      const hasMatch = [...folder.querySelectorAll('.tree-object-row')].some((row) => !row.hidden);
       folder.hidden = Boolean(query) && !hasMatch;
-      if (query && hasMatch) {
-        folder.querySelector('.tree-folder-children').hidden = false;
-        folder.querySelector('.tree-folder-toggle').setAttribute('aria-expanded', 'true');
-        folder.querySelector('.tree-folder-marker').textContent = '▾';
-      }
+      // A match opens the folder; clearing the filter gives back what the user had chosen.
+      showExplorerFolder(folder, query ? hasMatch : folder.dataset.open === 'true');
     }
-    const loadFailed = group.dataset.loadState === 'error';
-    group.hidden = Boolean(query) && !schemaMatches && !tableMatches && !loadFailed;
+    if (query && itemMatches && group.dataset.loadState === 'loaded') setExplorerGroup(group, true);
+    group.hidden = Boolean(query) && !schemaMatches && !itemMatches && group.dataset.loadState !== 'error';
   }
 }
 
@@ -4374,59 +4516,123 @@ function formatEstimatedRows(value) {
   return t('explorer.estimatedRows', { rows: new Intl.NumberFormat(t.locale, { notation: 'compact', maximumFractionDigits: 1 }).format(Math.max(0, Number(value) || 0)) });
 }
 
-function explorerSection(children, label) {
-  const heading = document.createElement('div');
-  heading.className = 'tree-section-label';
-  heading.textContent = label;
-  children.append(heading);
+// Schema and extension headers share one shape: a button followed by its children.
+function explorerGroup(tree, label, toggle) {
+  const group = document.createElement('div');
+  group.className = 'tree-group';
+  group.dataset.label = label;
+  group.dataset.loadState = 'idle';
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.className = 'tree-item';
+  const children = document.createElement('div');
+  children.className = 'tree-children';
+  group.append(button, children);
+  button.addEventListener('click', () => toggle(group));
+  explorerRows.set(button, { toggle: () => toggle(group) });
+  setExplorerGroup(group, false);
+  tree.append(group);
+  return group;
 }
 
-function explorerFolder(children, label) {
+function setExplorerGroup(group, open, glyph = open ? '▾' : '▸', suffix = '') {
+  const [button, children] = group.children;
+  button.textContent = `${glyph} ${group.dataset.label}${suffix}`;
+  button.setAttribute('aria-expanded', String(open));
+  children.hidden = !open;
+}
+
+function explorerFolder(children, label, open) {
   const folder = document.createElement('section'); folder.className = 'tree-folder';
-  const toggle = document.createElement('button'); toggle.type = 'button'; toggle.className = 'tree-folder-toggle'; toggle.setAttribute('aria-expanded', 'true');
+  folder.dataset.open = String(open);
+  const toggle = document.createElement('button'); toggle.type = 'button'; toggle.className = 'tree-folder-toggle';
   const labelNode = document.createElement('span'); labelNode.textContent = label;
-  const marker = document.createElement('span'); marker.className = 'tree-folder-marker'; marker.textContent = '▾';
-  toggle.append(marker, labelNode);
+  toggle.append(treeMarker(open), labelNode);
   const content = document.createElement('div'); content.className = 'tree-folder-children';
-  toggle.addEventListener('click', () => {
-    content.hidden = !content.hidden;
-    toggle.setAttribute('aria-expanded', String(!content.hidden));
-    marker.textContent = content.hidden ? '▸' : '▾';
-  });
-  folder.append(toggle, content); children.append(folder); return content;
+  const setOpen = (value) => { folder.dataset.open = String(value); showExplorerFolder(folder, value); };
+  toggle.addEventListener('click', () => setOpen(content.hidden));
+  explorerRows.set(toggle, { toggle: setOpen });
+  folder.append(toggle, content); children.append(folder);
+  showExplorerFolder(folder, open);
+  return content;
 }
 
-function appendSchemaObjectRow(parent, id, schemaName, object) {
-  const icons = { function: 'ƒ', procedure: '⚙', sequence: '↗', trigger: '⚡' };
+function showExplorerFolder(folder, open) {
+  const [toggle, content] = folder.children;
+  content.hidden = !open;
+  toggle.setAttribute('aria-expanded', String(open));
+  toggle.firstElementChild.textContent = open ? '▾' : '▸';
+}
+
+const EXPLORER_ICONS = { table: '▦', view: '◇', function: 'ƒ', procedure: '⚙', sequence: '↗', trigger: '⚡' };
+
+function appendExplorerObject(parent, id, schemaName, object) {
+  const isTable = ['table', 'view'].includes(object.kind);
   const item = document.createElement('button'); item.type = 'button'; item.className = 'tree-item schema-object';
-  const name = document.createElement('span'); name.className = 'tree-item-label'; name.textContent = `${icons[object.kind]} ${object.name}`;
-  const detail = document.createElement('small'); detail.textContent = object.detail || object.kind;
-  item.append(name, detail); item.addEventListener('click', () => openSchemaObject(id, schemaName, object));
+  const name = document.createElement('span'); name.className = 'tree-item-label'; name.textContent = `${EXPLORER_ICONS[object.kind]} ${object.name}`; name.title = object.name;
+  const detail = document.createElement('small'); detail.textContent = isTable ? formatEstimatedRows(object.estimated_rows) : object.detail || object.kind;
+  item.append(name, detail);
+  if (isTable) { item.dataset.schema = schemaName; item.dataset.table = object.name; }
   const row = document.createElement('div'); row.className = 'tree-object-row';
-  if (object.kind === 'sequence') {
-    const next = document.createElement('button'); next.className = 'button small tree-object-action'; next.type = 'button'; next.textContent = t('explorer.sequenceNext');
-    next.addEventListener('click', () => void advanceSequence(id, schemaName, object.name));
-    const reset = document.createElement('button'); reset.className = 'button small danger tree-object-action'; reset.type = 'button'; reset.textContent = t('explorer.sequenceReset');
-    reset.addEventListener('click', () => void resetSequence(id, schemaName, object.name));
-    const edit = document.createElement('button'); edit.className = 'button small tree-object-action'; edit.type = 'button'; edit.textContent = t('common.edit');
-    edit.addEventListener('click', () => editSequenceDefinition(id, schemaName, object));
-    row.append(item, next, reset, edit);
-  } else {
-    const edit = document.createElement('button'); edit.className = 'button small tree-object-action'; edit.type = 'button'; edit.textContent = t('common.edit');
-    edit.addEventListener('click', () => {
-      if (object.kind === 'trigger') void openProgrammingFromExplorer(id, schemaName, object);
-      else void openProgrammingFromExplorer(id, schemaName, object);
-    });
-    row.append(item, edit);
-    if (['function', 'procedure', 'trigger'].includes(object.kind)) {
-      const del = document.createElement('button'); del.className = 'button small danger tree-object-action'; del.type = 'button'; del.textContent = t('common.delete');
-      del.disabled = Boolean(object.is_extension);
-      del.title = object.is_extension ? t('explorer.extensionObject') : t(`explorer.deleteKind.${object.kind}`);
-      del.addEventListener('click', () => void deleteSchemaProgrammingObject(id, schemaName, object, () => row.remove()));
-      row.append(del);
-    }
-  }
+  const open = () => {
+    selectExplorerSchema(id, schemaName);
+    if (isTable) void openTable(id, schemaName, object.name, object.kind); else openSchemaObject(id, schemaName, object);
+  };
+  item.addEventListener('click', open);
+  row.append(item);
+  const run = {
+    viewData: open, viewTable: open, openSql: open,
+    selectSql: () => openSqlInNewTab(tableSelectSql(schemaName, object.name), id, object.name),
+    copyName: () => copyObjectName(qualifiedName(schemaName, object.name)),
+    import: () => openTableImportDialog(id, schemaName, object.name, () => openTable(id, schemaName, object.name)),
+    editStructure: () => editExplorerTable(id, schemaName, object, (newName) => {
+      object.name = newName; name.textContent = `${EXPLORER_ICONS.table} ${newName}`; name.title = newName; item.dataset.table = newName;
+    }),
+    maintenance: async () => { selectExplorerSchema(id, schemaName); await openTable(id, schemaName, object.name); byId('detail-content').querySelector('.maintenance-panel button')?.focus(); },
+    editDefinition: () => {
+      if (object.kind === 'view') return editViewDefinition(id, schemaName, object.name);
+      if (object.kind === 'sequence') return editSequenceDefinition(id, schemaName, object);
+      return openProgrammingFromExplorer(id, schemaName, object);
+    },
+    sequenceNext: () => advanceSequence(id, schemaName, object.name),
+    sequenceReset: () => resetSequence(id, schemaName, object.name),
+    delete: () => deleteSchemaProgrammingObject(id, schemaName, object, () => removeExplorerRow(row)),
+  };
+  addExplorerMenu(row, item, () => explorerMenu(object.kind, { readOnly: isReadOnly(id), extension: Boolean(object.is_extension) }, run), object.name);
   parent.append(row);
+}
+
+// Keeps the folder's count right, and drops the folder with its last object.
+function removeExplorerRow(row) {
+  const folder = row.closest('.tree-folder');
+  row.remove();
+  if (!folder) return;
+  const count = folder.querySelectorAll('.tree-object-row').length;
+  if (count) folder.firstElementChild.lastElementChild.textContent = t(`explorer.group.${folder.dataset.kind}`, { count });
+  else folder.remove();
+}
+
+async function copyObjectName(name) {
+  try { await navigator.clipboard.writeText(name); }
+  catch { await showAlert(name, t('explorer.copyFailed')); }
+}
+
+async function editExplorerTable(id, schema, table, onRenamed) {
+  try {
+    const payload = await invoke('table_detail', { id, schema, table: table.name });
+    openAlterTableDialog(id, schema, table.name, payload.detail, { preserveExplorer: true, onApplied: onRenamed });
+  } catch (error) {
+    await showAlert(errorMessage(error, t, 'explorer.tableStructureFailed'), t('explorer.tableEditorUnavailable'));
+  }
+}
+
+function openBackupForConnection(id) {
+  state.selectedConnectionId = id;
+  for (const select of ['admin-connection', 'backup-connection']) byId(select).value = id;
+  byId('backup-connection').dispatchEvent(new Event('change'));
+  syncConnectionMarkers();
+  switchView('admin');
+  showAdminWorkspaceSection('backup');
 }
 
 function openAdminForConnection(id) {
@@ -4477,20 +4683,11 @@ async function resetSequence(id, schema, name) {
 function renderExplorerExtensions(id, tree, extensions) {
   const installed = extensions?.installed || [];
   if (!installed.length) return;
-  const group = document.createElement('div');
-  group.className = 'tree-group';
-  group.dataset.loaded = 'true';
-  const button = document.createElement('button');
-  button.type = 'button';
-  button.className = 'tree-item';
-  button.textContent = `▾ ${t('explorer.extensions', { count: installed.length })}`;
-  const children = document.createElement('div');
-  children.className = 'tree-children';
-  button.addEventListener('click', () => {
-    children.hidden = !children.hidden;
-    button.textContent = `${children.hidden ? '▸' : '▾'} ${t('explorer.extensions', { count: installed.length })}`;
-  });
+  const group = explorerGroup(tree, t('explorer.extensions', { count: installed.length }), (target) => setExplorerGroup(target, target.children[1].hidden));
+  group.dataset.loadState = 'loaded';
   for (const extension of installed) {
+    const row = document.createElement('div');
+    row.className = 'tree-object-row';
     const item = document.createElement('button');
     item.type = 'button';
     item.className = 'tree-item schema-object';
@@ -4501,14 +4698,13 @@ function renderExplorerExtensions(id, tree, extensions) {
     detail.textContent = extension.installed_version || 'installed';
     item.append(name, detail);
     item.addEventListener('click', () => openAdminForConnection(id));
-    children.append(item);
+    row.append(item);
+    group.children[1].append(row);
   }
-  group.append(button, children);
-  tree.append(group);
 }
 
 function renderExplorerRetry(id, title, message) {
-  const tree = byId('explorer-tree');
+  const tree = explorerTree(id);
   const failure = errorState(title, message);
   const retry = document.createElement('button');
   retry.type = 'button';
@@ -4519,100 +4715,68 @@ function renderExplorerRetry(id, title, message) {
   tree.replaceChildren(failure);
 }
 
-function renderExplorerTables(id, schemaName, children, tables, objects = []) {
+function renderExplorerObjects(id, schemaName, children, tables, objects = []) {
   children.replaceChildren();
-  if (tables.length) explorerSection(children, t('explorer.tablesAndViews'));
-  for (const table of tables) {
-    const tableItem = document.createElement('button');
-    tableItem.type = 'button';
-    tableItem.className = 'tree-item';
-    const tableName = document.createElement('span');
-    tableName.className = 'tree-item-label';
-    tableName.textContent = `${table.kind === 'view' ? '◇' : '▦'} ${table.name}`;
-    const estimate = document.createElement('small');
-    estimate.textContent = formatEstimatedRows(table.estimated_rows);
-    tableItem.append(tableName, estimate);
-    tableItem.addEventListener('click', () => openTable(id, schemaName, table.name, table.kind));
-    const row = document.createElement('div'); row.className = 'tree-table-row';
-    const edit = document.createElement('button'); edit.className = 'button small tree-object-action'; edit.type = 'button'; edit.textContent = t('common.edit');
-    if (table.kind === 'table') {
-      edit.addEventListener('click', async () => {
-        edit.disabled = true;
-        try {
-          const payload = await invoke('table_detail', { id, schema: schemaName, table: table.name });
-          openAlterTableDialog(id, schemaName, table.name, payload.detail, {
-            preserveExplorer: true,
-            onApplied: (newName) => { table.name = newName; tableName.textContent = `▦ ${newName}`; },
-          });
-        } catch (error) {
-          await showAlert(errorMessage(error, t, 'explorer.tableStructureFailed'), t('explorer.tableEditorUnavailable'));
-        } finally {
-          edit.disabled = false;
-        }
-      });
-    } else {
-      edit.addEventListener('click', () => void editViewDefinition(id, schemaName, table.name));
-    }
-    row.append(tableItem, edit); children.append(row);
+  const groups = schemaGroups(tables, objects);
+  for (const [index, { kind, items }] of groups.entries()) {
+    const content = explorerFolder(children, t(`explorer.group.${kind}`, { count: items.length }), index === 0);
+    content.parentElement.dataset.kind = kind;
+    for (const object of items) appendExplorerObject(content, id, schemaName, object);
   }
-  const { programming, sequences } = groupSchemaObjects(objects);
-  const programmingArea = explorerFolder(children, t('nav.programming'));
-  if (programming.length) {
-    for (const object of programming) appendSchemaObjectRow(programmingArea, id, schemaName, object);
-  } else {
-    const empty = document.createElement('div'); empty.className = 'tree-folder-empty'; empty.textContent = t('explorer.noProgramming'); programmingArea.append(empty);
+  if (!groups.length) {
+    const empty = document.createElement('div'); empty.className = 'tree-folder-empty'; empty.textContent = t('explorer.emptySchema'); children.append(empty);
   }
-  if (sequences.length) explorerSection(children, t('explorer.sequences'));
-  for (const object of sequences) appendSchemaObjectRow(children, id, schemaName, object);
+  markExplorerDetail();
 }
 
-function cancelExplorerSchemaLoad(group, schemaName) {
+function cancelExplorerSchemaLoad(group) {
   group.dataset.requestToken = String(Number(group.dataset.requestToken || 0) + 1);
   group.dataset.loadState = 'idle';
-  group.dataset.loaded = 'false';
-  const button = group.firstElementChild;
-  const children = group.querySelector('.tree-children');
-  if (button) button.textContent = `▸ ${schemaName}`;
-  if (children) {
-    children.hidden = true;
-    children.replaceChildren();
-  }
+  group.children[1].replaceChildren();
+  setExplorerGroup(group, false);
 }
 
 async function loadExplorerSchemaGroup(id, schemaName, group) {
   const token = Number(group.dataset.requestToken || 0) + 1;
   group.dataset.requestToken = String(token);
   group.dataset.loadState = 'loading';
-  group.dataset.loaded = 'false';
-  const button = group.firstElementChild;
-  const children = group.querySelector('.tree-children');
-  button.textContent = `× ${schemaName} · ${t('explorer.schemaLoading')}`;
-  children.hidden = false;
+  const children = group.children[1];
+  setExplorerGroup(group, true, '×', ` · ${t('explorer.schemaLoading')}`);
   children.replaceChildren(errorState(t('explorer.loadingObjects'), t('explorer.loadingObjectsHint')));
+  // Another database may be selected meanwhile; only a closed or reloaded tree makes this stale.
+  const stale = () => Number(group.dataset.requestToken) !== token || !explorerTrees.get(id)?.contains(group);
   try {
     const [tables, objects] = await Promise.all([
       invoke('list_tables', { id, schema: schemaName }),
       invoke('list_schema_objects', { id, schema: schemaName }),
     ]);
-    if (Number(group.dataset.requestToken) !== token || state.selectedConnectionId !== id || !group.isConnected) return false;
-    renderExplorerTables(id, schemaName, children, tables, objects);
+    if (stale()) return false;
+    renderExplorerObjects(id, schemaName, children, tables, objects);
     group.dataset.loadState = 'loaded';
-    group.dataset.loaded = 'true';
-    button.textContent = `▾ ${schemaName}`;
+    setExplorerGroup(group, true);
     return true;
   } catch (error) {
-    if (Number(group.dataset.requestToken) !== token || state.selectedConnectionId !== id || !group.isConnected) return false;
+    if (stale()) return false;
     group.dataset.loadState = 'error';
-    group.dataset.loaded = 'false';
-    button.textContent = `↻ ${schemaName}`;
+    setExplorerGroup(group, true, '↻');
     children.replaceChildren(errorState(t('explorer.objectsFailed'), t('explorer.objectsFailedHint')));
     return false;
   }
 }
 
+async function toggleExplorerSchema(id, schemaName, group) {
+  selectExplorerSchema(id, schemaName);
+  if (group.dataset.loadState === 'loading') cancelExplorerSchemaLoad(group);
+  else if (group.dataset.loadState === 'loaded') setExplorerGroup(group, group.children[1].hidden);
+  else {
+    await loadExplorerSchemaGroup(id, schemaName, group);
+    filterExplorerTree();
+  }
+}
+
 async function loadExplorerTablesForFilter(id) {
   const request = ++state.explorerFilterRequest;
-  const groups = [...byId('explorer-tree').querySelectorAll('.tree-group')];
+  const groups = [...(explorerTrees.get(id)?.querySelectorAll('.tree-group') || [])];
   await Promise.all(groups.filter((group) => group.dataset.schema && !['loaded', 'loading'].includes(group.dataset.loadState)).map(async (group) => {
     const schemaName = group.dataset.schema;
     await loadExplorerSchemaGroup(id, schemaName, group);
@@ -4631,8 +4795,13 @@ async function openExplorer(id) {
   byId('open-erd').disabled = true;
   const connection = state.connections.find((item) => item.id === id);
   if (!connection) return;
-  if (connection.state !== 'connected') await connect(id);
+  if (connection.state !== 'connected') await connect(id, true);
   if (request !== state.explorerConnectionRequest || state.selectedConnectionId !== id) return;
+  const tree = explorerTree(id);
+  tree.dataset.loaded = 'false';
+  const reopen = [...tree.querySelectorAll('.tree-group[data-schema]')].filter((group) => !group.children[1].hidden).map((group) => group.dataset.schema);
+  explorerCollapsed.delete(`session:${id}`);
+  explorerCollapsed.delete(`connection:${connection.parent_id || id}`);
   renderExplorerConnections();
   const current = state.connections.find((item) => item.id === id);
   if (current?.state !== 'connected') {
@@ -4643,7 +4812,6 @@ async function openExplorer(id) {
   byId('explorer-status').textContent = current.label;
   updateExplorerObjectActions();
   void loadExplorerDatabases(current.parent_id || current.id);
-  const tree = byId('explorer-tree');
   tree.replaceChildren();
   const loading = document.createElement('div');
   loading.className = 'empty-state';
@@ -4660,38 +4828,12 @@ async function openExplorer(id) {
     tree.replaceChildren();
     if (extensionsResult.status === 'fulfilled') renderExplorerExtensions(id, tree, extensionsResult.value);
     for (const schema of schemas) {
-      const group = document.createElement('div');
-      group.className = 'tree-group';
+      const group = explorerGroup(tree, schema.name, (target) => void toggleExplorerSchema(id, schema.name, target));
       group.dataset.schema = schema.name;
-      group.dataset.loaded = 'false';
-      group.dataset.loadState = 'idle';
-      group.dataset.requestToken = '0';
-      const button = document.createElement('button');
-      button.type = 'button';
-      button.className = 'tree-item';
-      button.textContent = `▸ ${schema.name}`;
-      const children = document.createElement('div');
-      children.className = 'tree-children';
-      button.addEventListener('click', async () => {
-        state.selectedSchema = schema.name;
-        byId('open-erd').disabled = false;
-        updateExplorerObjectActions();
-        if (group.dataset.loadState === 'loading') {
-          cancelExplorerSchemaLoad(group, schema.name);
-          return;
-        }
-        if (group.dataset.loadState === 'loaded') {
-          children.hidden = !children.hidden;
-          button.textContent = `${children.hidden ? '▸' : '▾'} ${schema.name}`;
-          return;
-        }
-        await loadExplorerSchemaGroup(id, schema.name, group);
-        filterExplorerTree();
-      });
-      group.append(button, children);
-      tree.append(group);
-      filterExplorerTree();
+      if (reopen.includes(schema.name)) void loadExplorerSchemaGroup(id, schema.name, group).then(filterExplorerTree);
     }
+    tree.dataset.loaded = 'true';
+    filterExplorerTree();
     if (!schemas.length) tree.append(errorState(t('explorer.noSchemas'), t('explorer.noSchemasHint')));
   } catch (error) {
     if (request !== state.explorerConnectionRequest || state.selectedConnectionId !== id) return;
@@ -4705,7 +4847,7 @@ function switchView(name) {
     button.classList.toggle('active', active);
     if (active) button.setAttribute('aria-current', 'page'); else button.removeAttribute('aria-current');
   }
-  for (const view of ['connections', 'explorer', 'programming', 'dashboard', 'admin', 'assistant', 'query', 'preferences', 'table-detail', 'erd']) byId(`view-${view}`).hidden = view !== name;
+  for (const view of ['connections', 'explorer', 'programming', 'dashboard', 'admin', 'assistant', 'query', 'preferences', 'erd']) byId(`view-${view}`).hidden = view !== name;
   byId('page-title').textContent = t(`nav.${name}`);
   if (name === 'explorer') renderExplorerConnections();
   if (name === 'programming') openProgramming();
@@ -4929,7 +5071,7 @@ document.addEventListener('keydown', (event) => {
   if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 't') { event.preventDefault(); switchView('query'); showQueryWorkspaceSection('editor'); newQueryTab(); }
   if ((event.ctrlKey || event.metaKey) && event.shiftKey && event.key.toLowerCase() === 's') { event.preventDefault(); switchView('query'); showQueryWorkspaceSection('editor'); void saveCurrentSnippet(); }
   if (event.key === 'F8') { event.preventDefault(); switchView('query'); showQueryWorkspaceSection('editor'); runQuery(); }
-  if (event.key === 'F10') { event.preventDefault(); switchView('query'); showQueryWorkspaceSection('editor'); runQuery('explain'); }
+  if (event.key === 'F10' && !event.shiftKey) { event.preventDefault(); switchView('query'); showQueryWorkspaceSection('editor'); runQuery('explain'); }
   if (event.key === 'Escape' && !byId('ai-review-dialog').hidden) { event.preventDefault(); closeAiReviewDialog(); }
   if (event.key === 'Escape' && !byId('command-palette').hidden) closeCommandPalette();
 });
@@ -5068,7 +5210,17 @@ document.addEventListener('click', (event) => {
   if (autocompletePopup && !autocompletePopup.hidden && !event.target.closest('.sql-editor-wrap')) hideAutocomplete();
 });
 byId('open-erd').addEventListener('click', openErd);
-byId('back-to-explorer').addEventListener('click', returnToExplorer);
+byId('explorer-tree').addEventListener('keydown', handleExplorerKeydown);
+byId('explorer-tree').addEventListener('contextmenu', (event) => {
+  const item = explorerRowItem(event.target);
+  if (item && openExplorerMenu(item, event.clientX, event.clientY)) event.preventDefault();
+});
+byId('explorer-tree').addEventListener('click', (event) => {
+  const button = event.target.closest('.tree-menu-button');
+  if (!button) return;
+  const bounds = button.getBoundingClientRect();
+  openExplorerMenu(explorerRowItem(button), bounds.left, bounds.bottom + 4);
+});
 byId('new-schema').addEventListener('click', () => void createSchemaFromExplorer());
 byId('new-table').addEventListener('click', () => openCreateTableDialog(state.selectedConnectionId, state.selectedSchema));
 byId('new-function').addEventListener('click', () => void newProgrammingFromExplorer('function'));

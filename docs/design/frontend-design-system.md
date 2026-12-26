@@ -30,6 +30,8 @@ visível; disabled reduz contraste e remove a affordance de clique sem esconder 
 
 - Botões: `.button`, `.button.primary`, `.button.danger`, `.button:disabled`.
 - Navegação: `.nav-item` e `.tree-item`, sempre como `button` nativo.
+- Menu de contexto: `openContextMenu` (`context-menu.js`), com setas, `Esc` e retorno do foco. Toda
+  ação dele também precisa de um caminho visível, como o botão `⋯` da linha.
 - Abas: `.query-tabs` com `role=tablist` e `aria-selected`.
 - Dados: `.result-grid` limita a primeira viewport e informa quando há mais linhas.
 - Command palette: `#command-palette`, pesquisa local e Escape para fechar.
