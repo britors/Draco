@@ -43,6 +43,7 @@ export default Object.freeze({
   'connections.savedEyebrow': 'CONEXÕES SALVAS',
   'connections.title': 'Conexões',
   'connections.new': 'Nova conexão',
+  'connections.damagedTitle': 'Não foi possível ler as conexões',
   'connections.emptyTitle': 'Nenhuma conexão salva',
   'connections.emptyHint': 'Adicione uma conexão para começar a explorar o PostgreSQL.',
   'connections.favorite': 'Conexão favorita',
@@ -254,6 +255,7 @@ export default Object.freeze({
   'query.running': 'Executando a consulta…',
   'query.planReady': 'Plano pronto',
   'query.completed': 'Concluída',
+  'query.transactionRolledBack': 'O SQL deixou uma transação aberta, e as alterações dela foram desfeitas. Cada execução é independente: coloque BEGIN e COMMIT no mesmo script.',
   'query.cancelledDetail': 'Consulta cancelada.',
   'query.explainFailed': 'O EXPLAIN falhou. Confira a conexão e o SQL.',
   'query.failed': 'A consulta falhou. Confira a conexão e o SQL.',
@@ -1322,6 +1324,7 @@ export default Object.freeze({
   'error.connection_not_active': 'A conexão não está ativa.',
   'error.connection_read_only': 'Esta conexão é somente leitura. Escritas estão desabilitadas.',
   'error.write_cancelled': 'A escrita não foi confirmada e não foi executada.',
+  'error.storage_damaged': 'O arquivo local {file} está danificado. O Draco não o alterou e guardou uma cópia com final .damaged. Corrija ou remova o arquivo para voltar a salvar.',
   'error.operation_error': 'Não foi possível concluir a operação.',
   'error.file_picker_unavailable': 'Não foi possível abrir o seletor de arquivos do sistema.',
 });

@@ -101,6 +101,12 @@ impl From<ApplicationError> for CommandError {
                     params: std::collections::BTreeMap::new(),
                     message: error.detailed_message(),
                 },
+                draco_core::error::CoreError::DamagedFile(file) => Self {
+                    code: "storage_damaged",
+                    key: Some("error.storage_damaged"),
+                    params: [("file", file.to_string())].into_iter().collect(),
+                    message: error.to_string(),
+                },
                 _ => Self {
                     code: "backend_error",
                     key: Some("error.operation_error"),
@@ -141,7 +147,7 @@ async fn check_for_updates(
 async fn list_connections(
     state: State<'_, Application>,
 ) -> Result<Vec<ConnectionView>, CommandError> {
-    Ok(state.list_connections().await)
+    Ok(state.list_connections().await?)
 }
 
 #[tauri::command]

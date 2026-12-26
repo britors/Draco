@@ -125,7 +125,8 @@ Antes de ampliar uma superfície, conferir o contrato em
 `draco-core/src/store.rs` usa `directories::ProjectDirs` e arquivos TOML no
 diretório de configuração XDG. Os arquivos atuais cobrem conexões, histórico,
 snippets, preferências e estado do Assistente (`ai-settings.toml`,
-`ai-history.toml`, `ai-usage.toml`). O histórico de IA é separado por ID de
+`ai-history.toml`, `ai-usage.toml`). A gravação é atômica (temporário + rename); um arquivo
+danificado ganha uma cópia `.damaged`, e conexões e snippets nunca são sobrescritos nesse caso. O histórico de IA é separado por ID de
 conexão e o limite diário usa dias UTC.
 
 `Application` mantém drivers vivos por ID de conexão e clona o handle do

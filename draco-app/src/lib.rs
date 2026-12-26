@@ -670,6 +670,8 @@ pub struct QueryResult {
     pub columns: Vec<String>,
     pub rows: Vec<serde_json::Map<String, serde_json::Value>>,
     pub duration_ms: u64,
+    /// The SQL left a transaction open, so its changes were rolled back.
+    pub rolled_back: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -805,12 +807,13 @@ impl Application {
         })
     }
 
-    pub async fn list_connections(&self) -> Vec<ConnectionView> {
+    pub async fn list_connections(&self) -> Result<Vec<ConnectionView>> {
+        store::check_connections()?;
         let manager = self.manager.lock().await;
-        store::list_connections()
+        Ok(store::list_connections()
             .into_iter()
             .map(|conn| self.view_for(&manager, conn))
-            .collect()
+            .collect())
     }
 
     pub async fn save_connection(&self, input: ConnectionInput) -> Result<ConnectionView> {
@@ -1662,6 +1665,7 @@ impl Application {
             columns: result.columns,
             rows: result.rows,
             duration_ms: started.elapsed().as_millis() as u64,
+            rolled_back: false,
         })
     }
 
@@ -2423,6 +2427,7 @@ impl Application {
             columns: result.columns,
             rows: result.rows,
             duration_ms: duration_ms as u64,
+            rolled_back: result.rolled_back,
         })
     }
 
@@ -2468,6 +2473,7 @@ impl Application {
             columns: vec!["QUERY PLAN".to_string()],
             rows: vec![row],
             duration_ms: duration_ms as u64,
+            rolled_back: false,
         })
     }
 

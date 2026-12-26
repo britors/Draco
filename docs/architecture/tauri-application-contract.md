@@ -39,6 +39,11 @@ o frontend não oferece nem roda a checagem de release do GitHub.
 
 ## Contrato de query
 
+Cada execução é independente. Se o SQL deixar uma transação aberta (`BEGIN` sem `COMMIT`), o backend
+faz `ROLLBACK` antes de devolver a sessão ao pool e responde com `rolled_back: true`, que a UI
+mostra como aviso. Colunas com nome repetido recebem um sufixo (`id`, `id_2`), porque as linhas são
+indexadas pelo nome.
+
 `execute_query(connection_id, sql)` executa uma única query preparada. Para múltiplas instruções,
 o frontend deve chamar `execute_script(connection_id, sql)`. A instrução é preparada antes
 (protocolo estendido, que rejeita instruções extras e fornece as colunas mesmo sem linhas) e então
@@ -104,7 +109,8 @@ Toda falha de comando chega ao frontend como:
 ```
 
 - `code` é a categoria estável: `invalid_input`, `connection_not_found`, `connection_not_active`,
-  `connection_read_only`, `assistant_error`, `operation_error`, `github_error`, `backend_error` ou `filesystem_error`.
+  `connection_read_only`, `assistant_error`, `operation_error`, `github_error`, `storage_damaged`, `backend_error` ou `filesystem_error`.
+  `storage_damaged` indica um TOML local ilegível: conexões e snippets não são sobrescritos.
 - `key`, quando presente, é uma chave estável dos catálogos em `frontend/dist/locales`; o
   frontend traduz por ela (`errorMessage` em `i18n.js`). Carregam chave: todas as validações
   (`invalid_input`, chaves `validation.*`, montadas com `draco_app::Validation`), conexão não

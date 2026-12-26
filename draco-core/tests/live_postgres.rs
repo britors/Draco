@@ -79,6 +79,49 @@ async fn read_only_sessions_restore_the_setting_before_reuse() {
 
 #[tokio::test]
 #[ignore]
+async fn editor_sql_never_leaves_a_transaction_open_or_drops_repeated_columns() {
+    let conn = test_connection();
+    let password = secrets::get_password(&conn.id)
+        .await
+        .expect("password readable from Secret Service");
+    let driver = PostgresDriver::connect(&conn, &password, 30_000, "draco-live-tx", None, None)
+        .await
+        .expect("connect");
+    // Same value outside a transaction block, different ones inside it.
+    const IN_TRANSACTION: &str =
+        "SELECT transaction_timestamp() <> statement_timestamp() AS inside, 1 AS a, 2 AS a";
+
+    let single = queries::execute_query(&driver, "BEGIN").await.unwrap();
+    assert!(single.rolled_back);
+    let script = queries::execute_script(&driver, "BEGIN; SELECT 1 AS a, 2 AS a")
+        .await
+        .unwrap();
+    assert!(script.rolled_back);
+    assert_eq!(script.columns, ["a", "a_2"]);
+    assert_eq!(script.rows[0]["a"], "1");
+    assert_eq!(script.rows[0]["a_2"], "2");
+    assert!(queries::execute_script(&driver, "BEGIN; SELECT 1/0")
+        .await
+        .is_err());
+    let closed = queries::execute_script(&driver, "BEGIN; SELECT 1; COMMIT")
+        .await
+        .unwrap();
+    assert!(!closed.rolled_back);
+
+    for _ in 0..3 {
+        let after = queries::execute_query(&driver, IN_TRANSACTION)
+            .await
+            .unwrap();
+        assert_eq!(after.rows[0]["inside"], false);
+        assert_eq!(after.columns, ["inside", "a", "a_2"]);
+        assert_eq!(after.rows[0]["a"], 1);
+        assert_eq!(after.rows[0]["a_2"], 2);
+    }
+    driver.disconnect().await;
+}
+
+#[tokio::test]
+#[ignore]
 async fn connects_and_introspects_the_real_database() {
     let conn = test_connection();
     let password = secrets::get_password(&conn.id)

@@ -26,6 +26,10 @@ pub enum CoreError {
     Secret(#[from] keyring::Error),
     #[error("secret store task failed: {0}")]
     SecretTask(#[from] tokio::task::JoinError),
+    /// A local file exists but cannot be parsed. It is left untouched (a copy is kept beside it)
+    /// so that saving never replaces data the user could still recover.
+    #[error("the local file {0} is damaged and was left unchanged")]
+    DamagedFile(&'static str),
     #[error("{0}")]
     Other(String),
 }
