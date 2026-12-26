@@ -42,7 +42,8 @@ o frontend não oferece nem roda a checagem de release do GitHub.
 Cada execução é independente. Se o SQL deixar uma transação aberta (`BEGIN` sem `COMMIT`), o backend
 faz `ROLLBACK` antes de devolver a sessão ao pool e responde com `rolled_back: true`, que a UI
 mostra como aviso. Colunas com nome repetido recebem um sufixo (`id`, `id_2`), porque as linhas são
-indexadas pelo nome.
+indexadas pelo nome. O backend guarda no máximo 10 mil linhas por resultado e descarta o restante
+durante a leitura, sem cancelar a instrução; `total_rows` traz o total, e a UI avisa o corte.
 
 `execute_query(connection_id, sql)` executa uma única query preparada. Para múltiplas instruções,
 o frontend deve chamar `execute_script(connection_id, sql)`. A instrução é preparada antes
@@ -90,8 +91,10 @@ Exemplo de request:
 O resultado continua usando o DTO estável de query. Cancelamento ou falha retorna o envelope de
 erro da bridge, sem expor SQL, credenciais ou detalhes internos do driver. Operações sem
 `operationId` continuam aceitas para chamadas não interativas e preservam compatibilidade. No
-PostgreSQL, o backend registra o PID da sessão da operação e usa `pg_cancel_backend` direcionado,
-evitando cancelar uma query concorrente da mesma conexão.
+PostgreSQL, o backend envia um pedido de cancelamento direcionado à sessão da operação, por uma
+conexão própria e curta. Assim não cancela uma query concorrente da mesma conexão e funciona mesmo
+com o pool inteiro ocupado. A espera por uma sessão do pool é de no máximo 15 segundos; depois
+disso a resposta é `connection_busy`.
 
 ## Segurança da bridge
 
@@ -109,7 +112,7 @@ Toda falha de comando chega ao frontend como:
 ```
 
 - `code` é a categoria estável: `invalid_input`, `connection_not_found`, `connection_not_active`,
-  `connection_read_only`, `assistant_error`, `operation_error`, `github_error`, `storage_damaged`, `backend_error` ou `filesystem_error`.
+  `connection_read_only`, `assistant_error`, `operation_error`, `github_error`, `storage_damaged`, `connection_busy`, `backend_error` ou `filesystem_error`.
   `storage_damaged` indica um TOML local ilegível: conexões e snippets não são sobrescritos.
 - `key`, quando presente, é uma chave estável dos catálogos em `frontend/dist/locales`; o
   frontend traduz por ela (`errorMessage` em `i18n.js`). Carregam chave: todas as validações
@@ -151,7 +154,7 @@ O shell inicial em `src-tauri` expõe:
 | `import_connections` / `discard_connection_import` | testar e salvar os candidatos selecionados da última pré-visualização (válida por 10 minutos); as senhas lidas ficam só na memória do backend até irem para o Secret Service |
 | `execute_query` / `execute_script` | executar SQL pela conexão ativa |
 | `execute_explain` | gerar plano JSON com `EXPLAIN` puro, sem `ANALYZE` |
-| `cancel_query` | cancelar a operação ativa via `pg_cancel_backend` |
+| `cancel_query` | cancelar a operação ativa |
 | `list_history` / `delete_history_entry` / `clear_history` | histórico limitado a 50 itens |
 | `list_snippets` / `save_snippet` / `rename_snippet` / `delete_snippet` | snippets nomeados e vinculados à conexão |
 | `list_schemas` / `list_tables` | introspecção lazy do Explorer |

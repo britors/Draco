@@ -101,6 +101,12 @@ impl From<ApplicationError> for CommandError {
                     params: std::collections::BTreeMap::new(),
                     message: error.detailed_message(),
                 },
+                _ if error.is_pool_busy() => Self {
+                    code: "connection_busy",
+                    key: Some("error.connection_busy"),
+                    params: std::collections::BTreeMap::new(),
+                    message: "Every session of this connection is busy".to_string(),
+                },
                 draco_core::error::CoreError::DamagedFile(file) => Self {
                     code: "storage_damaged",
                     key: Some("error.storage_damaged"),

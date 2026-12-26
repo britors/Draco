@@ -2350,7 +2350,7 @@ async function runProgrammingDefinition() {
     resultView.textContent = result.columns?.length
       ? [result.columns.join(' | '), ...(result.rows || []).map((row) => result.columns.map((column) => displayCell(row[column])).join(' | '))].join('\n')
       : t('programming.executionCompletedWithoutAResult');
-    if (result.rolled_back) summary.textContent += ` · ${t('query.transactionRolledBack')}`;
+    summary.textContent = [summary.textContent, ...resultWarnings(result)].join(' · ');
     byId('programming-run-status').textContent = t('programming.completed');
     closeProgrammingRunDialog();
   } catch (error) {
@@ -3917,6 +3917,14 @@ function renderVirtualizedRows(tbody, result, columnCount) {
   return () => grid.removeEventListener('scroll', onScroll);
 }
 
+function resultWarnings(result) {
+  const warnings = [];
+  const shown = result.rows?.length || 0;
+  if (result.total_rows > shown) warnings.push(t('results.truncated', { shown, total: result.total_rows }));
+  if (result.rolled_back) warnings.push(t('query.transactionRolledBack'));
+  return warnings;
+}
+
 function renderResult(result) {
   state.result = result;
   if (resultVirtualCleanup) { resultVirtualCleanup(); resultVirtualCleanup = null; }
@@ -3992,7 +4000,7 @@ async function runQuery(mode = 'query') {
     const command = explain ? 'execute_explain' : script ? 'execute_script' : 'execute_query';
     const result = await invoke(command, { id, sql, operationId: state.currentQueryOperationId });
     renderResult(result);
-    if (result.rolled_back) byId('result-error').textContent = t('query.transactionRolledBack');
+    byId('result-error').textContent = resultWarnings(result).join(' ');
     byId('query-status').textContent = explain ? t('query.planReady') : t('query.completed');
     reportOperationFinished(operationKind, 'succeeded', startedAt);
   } catch (error) {

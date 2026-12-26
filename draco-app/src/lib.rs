@@ -670,6 +670,8 @@ pub struct QueryResult {
     pub columns: Vec<String>,
     pub rows: Vec<serde_json::Map<String, serde_json::Value>>,
     pub duration_ms: u64,
+    /// Rows the statement returned; more than `rows.len()` when the result was cut.
+    pub total_rows: u64,
     /// The SQL left a transaction open, so its changes were rolled back.
     pub rolled_back: bool,
 }
@@ -1665,6 +1667,7 @@ impl Application {
             columns: result.columns,
             rows: result.rows,
             duration_ms: started.elapsed().as_millis() as u64,
+            total_rows: result.total_rows,
             rolled_back: false,
         })
     }
@@ -2421,12 +2424,13 @@ impl Application {
             conn_label,
             timestamp: now_millis(),
             duration_ms,
-            row_count: result.rows.len() as i64,
+            row_count: result.total_rows as i64,
         });
         Ok(QueryResult {
             columns: result.columns,
             rows: result.rows,
             duration_ms: duration_ms as u64,
+            total_rows: result.total_rows,
             rolled_back: result.rolled_back,
         })
     }
@@ -2473,6 +2477,7 @@ impl Application {
             columns: vec!["QUERY PLAN".to_string()],
             rows: vec![row],
             duration_ms: duration_ms as u64,
+            total_rows: 1,
             rolled_back: false,
         })
     }

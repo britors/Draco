@@ -120,7 +120,8 @@ gateway). Para esse destino configurável:
   sem chave salva, a requisição sai sem cabeçalho `Authorization`. A URL base fica no TOML porque
   não é segredo.
 - O tool loop e o limite diário são os mesmos dos outros provedores: só ferramentas de inspeção
-  read-only, nunca DDL/DML. O custo estimado não é calculado para esse provedor.
+  read-only, nunca DDL/DML. O `run_select` usa um cursor em transação `READ ONLY` e lê no máximo 51
+  linhas; funções com efeito fora do banco continuam limitadas só pelos privilégios da role. O custo estimado não é calculado para esse provedor.
 
 O schema, amostras de até 50 linhas e o SQL revisado chegam a qualquer provedor escolhido; com um
 servidor local, esses dados não saem da máquina.

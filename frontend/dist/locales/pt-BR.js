@@ -270,6 +270,7 @@ export default Object.freeze({
   'results.emptyTitle': 'Execute uma consulta para ver os resultados',
   'results.emptyHint': 'Só as linhas visíveis são desenhadas — role para percorrer o resultado inteiro.',
   'results.summary': { '=0': '0 linhas · {ms} ms', one: '{count} linha · {ms} ms', other: '{count} linhas · {ms} ms' },
+  'results.truncated': 'Mostrando as primeiras {shown} de {total} linhas. A cópia e a exportação incluem só essas; use LIMIT ou COPY para trabalhar com o restante.',
   'results.noRows': 'Instrução concluída sem linhas',
   'results.row': 'Linha',
   'results.copied': 'Resultado copiado',
@@ -1325,6 +1326,7 @@ export default Object.freeze({
   'error.connection_read_only': 'Esta conexão é somente leitura. Escritas estão desabilitadas.',
   'error.write_cancelled': 'A escrita não foi confirmada e não foi executada.',
   'error.storage_damaged': 'O arquivo local {file} está danificado. O Draco não o alterou e guardou uma cópia com final .damaged. Corrija ou remova o arquivo para voltar a salvar.',
+  'error.connection_busy': 'Todas as sessões desta conexão estão ocupadas. Aguarde uma operação terminar ou cancele uma delas.',
   'error.operation_error': 'Não foi possível concluir a operação.',
   'error.file_picker_unavailable': 'Não foi possível abrir o seletor de arquivos do sistema.',
 });

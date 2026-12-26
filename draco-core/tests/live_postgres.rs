@@ -122,6 +122,104 @@ async fn editor_sql_never_leaves_a_transaction_open_or_drops_repeated_columns() 
 
 #[tokio::test]
 #[ignore]
+async fn large_results_are_cut_and_read_only_queries_cannot_write() {
+    let conn = test_connection();
+    let password = secrets::get_password(&conn.id)
+        .await
+        .expect("password readable from Secret Service");
+    let driver = PostgresDriver::connect(&conn, &password, 30_000, "draco-live-limit", None, None)
+        .await
+        .expect("connect");
+    const SERIES: &str = "SELECT n FROM generate_series(1, 10005) AS n";
+    for result in [
+        queries::execute_query(&driver, SERIES).await.unwrap(),
+        queries::execute_script(&driver, &format!("SELECT 1; {SERIES}"))
+            .await
+            .unwrap(),
+    ] {
+        assert_eq!(result.rows.len(), 10_000);
+        assert_eq!(result.total_rows, 10_005);
+    }
+    let affected = queries::execute_script(&driver, "SELECT 1; SET application_name = 'x'")
+        .await
+        .unwrap();
+    assert_eq!(affected.columns, ["rows_affected"]);
+
+    let read = queries::execute_read_only_query(&driver, &format!("{SERIES};"), 51)
+        .await
+        .unwrap();
+    assert_eq!(read.rows.len(), 51);
+    assert_eq!(read.rows[0]["n"], 1);
+    let shown = queries::execute_read_only_query(&driver, "SELECT 1.50::numeric AS v", 51)
+        .await
+        .unwrap();
+    assert_eq!(shown.rows[0]["v"], "1.50");
+
+    let table = format!("draco_limit_{}", std::process::id());
+    driver
+        .batch_execute(&format!("CREATE TABLE {table} AS SELECT 1 AS a"))
+        .await
+        .unwrap();
+    let mut refused = Vec::new();
+    for sql in [
+        format!("WITH gone AS (DELETE FROM {table} RETURNING *) SELECT * FROM gone"),
+        "SELECT 1; SELECT 2".to_string(),
+    ] {
+        refused.push(
+            queries::execute_read_only_query(&driver, &sql, 51)
+                .await
+                .is_err(),
+        );
+    }
+    let left = queries::execute_query(&driver, &format!("SELECT count(*) AS n FROM {table}"))
+        .await
+        .unwrap();
+    driver
+        .batch_execute(&format!("DROP TABLE {table}"))
+        .await
+        .unwrap();
+    assert_eq!(refused, [true, true]);
+    assert_eq!(left.rows[0]["n"], 1);
+    driver.disconnect().await;
+}
+
+#[tokio::test]
+#[ignore]
+async fn cancelling_works_while_every_pooled_session_is_busy() {
+    let conn = test_connection();
+    let password = secrets::get_password(&conn.id)
+        .await
+        .expect("password readable from Secret Service");
+    let driver = PostgresDriver::connect(&conn, &password, 30_000, "draco-live-cancel", None, None)
+        .await
+        .expect("connect");
+    let mut running = Vec::new();
+    for _ in 0..5 {
+        let (cancel, receiver) = tokio::sync::watch::channel(false);
+        let driver = driver.clone();
+        running.push((
+            cancel,
+            tokio::spawn(async move {
+                queries::execute_query_cancelable(&driver, "SELECT pg_sleep(20)", receiver).await
+            }),
+        ));
+    }
+    tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+    let started = std::time::Instant::now();
+    for (cancel, _) in &running {
+        cancel.send(true).unwrap();
+    }
+    for (_, task) in running {
+        assert!(task.await.unwrap().is_err());
+    }
+    assert!(started.elapsed() < std::time::Duration::from_secs(5));
+    let after = queries::execute_query(&driver, "SELECT 1 AS a").await;
+    assert_eq!(after.unwrap().rows[0]["a"], 1);
+    driver.disconnect().await;
+}
+
+#[tokio::test]
+#[ignore]
 async fn connects_and_introspects_the_real_database() {
     let conn = test_connection();
     let password = secrets::get_password(&conn.id)

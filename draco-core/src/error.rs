@@ -41,6 +41,16 @@ impl From<String> for CoreError {
 }
 
 impl CoreError {
+    /// Every pooled connection stayed busy for the whole wait.
+    pub fn is_pool_busy(&self) -> bool {
+        matches!(
+            self,
+            CoreError::Pool(deadpool_postgres::PoolError::Timeout(
+                deadpool_postgres::TimeoutType::Wait
+            ))
+        )
+    }
+
     /// Full user-facing message, walking the whole `source()` chain — plain `{err}`/`to_string()`
     /// on a `CoreError::Postgres` only prints `tokio_postgres::Error`'s generic per-`Kind` label
     /// (literally the string `"db error"` for `Kind::Db`, `"error communicating with the

@@ -1,14 +1,17 @@
 use deadpool_postgres::{Manager, ManagerConfig, Object, Pool, RecyclingMethod, Runtime};
+use futures_util::TryStreamExt;
 use std::collections::HashSet;
 use std::future::Future;
 use std::sync::Arc;
+use std::time::Duration;
 use tokio::sync::watch;
 use tokio_postgres::error::SqlState;
 use tokio_postgres::types::{ToSql, Type};
-use tokio_postgres::{NoTls, Row, SimpleQueryMessage};
+use tokio_postgres::{CancelToken, NoTls, Row, SimpleQueryMessage, SimpleQueryRow};
+use tokio_postgres_rustls::MakeRustlsConnect;
 
 use crate::connection::DbConnection;
-use crate::error::Result;
+use crate::error::{CoreError, Result};
 use crate::postgres::tls;
 use crate::postgres::tunnel::SshTunnel;
 
@@ -20,6 +23,8 @@ pub struct PostgresDriver {
     external_host: String,
     external_port: u16,
     read_only: bool,
+    /// TLS setup of the sessions, reused by the separate connection a cancel request needs.
+    tls: Option<MakeRustlsConnect>,
 }
 
 /// Result of `query_text`: the statement's columns with their types and every row as text
@@ -28,17 +33,35 @@ pub struct PostgresDriver {
 pub struct TextQueryResult {
     pub columns: Vec<(String, Type)>,
     pub rows: Vec<Vec<Option<String>>>,
+    /// Rows the statement returned, which can be more than the `MAX_RESULT_ROWS` kept in `rows`.
+    pub total_rows: u64,
     /// The SQL left a transaction open and it was rolled back.
     pub rolled_back: bool,
 }
 
-/// Result of a multi-statement script.
-#[derive(Debug)]
+/// Outcome of the last statement of a script.
+#[derive(Debug, Default)]
 pub struct ScriptResult {
-    pub messages: Vec<SimpleQueryMessage>,
+    /// `None` when the statement does not return rows.
+    pub columns: Option<Vec<String>>,
+    pub rows: Vec<Vec<Option<String>>>,
+    /// Rows the statement returned, which can be more than the `MAX_RESULT_ROWS` kept in `rows`.
+    pub total_rows: u64,
+    /// Rows affected by a statement that does not return rows.
+    pub affected: u64,
     /// The SQL left a transaction open and it was rolled back.
     pub rolled_back: bool,
 }
+
+/// Most rows kept in memory for one editor result. The rest is read and discarded, not cancelled,
+/// so a statement that writes and returns rows still completes.
+pub const MAX_RESULT_ROWS: usize = 10_000;
+
+/// How long an operation waits for one of the pool's connections before giving up.
+const POOL_WAIT_TIMEOUT: Duration = Duration::from_secs(15);
+
+/// How long a cancel request may take to reach the server.
+const CANCEL_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Gives repeated column names a numeric suffix (`id`, `id_2`), because result rows are keyed by
 /// name and a repeated one would replace the earlier value. A suffix never collides with another
@@ -113,24 +136,61 @@ async fn text_query(
         .zip(statement.columns())
         .map(|(name, column)| (name, column.type_().clone()))
         .collect();
-    let rows = client
-        .simple_query(sql)
-        .await?
-        .into_iter()
-        .filter_map(|message| match message {
-            SimpleQueryMessage::Row(row) => Some(
-                (0..row.len())
-                    .map(|index| row.get(index).map(str::to_string))
-                    .collect(),
-            ),
-            _ => None,
-        })
-        .collect();
+    let mut rows = Vec::new();
+    let mut total_rows = 0;
+    let stream = client.simple_query_raw(sql).await?;
+    futures_util::pin_mut!(stream);
+    while let Some(message) = stream.try_next().await? {
+        if let SimpleQueryMessage::Row(row) = message {
+            total_rows += 1;
+            if rows.len() < MAX_RESULT_ROWS {
+                rows.push(text_row(&row));
+            }
+        }
+    }
     Ok(TextQueryResult {
         columns,
         rows,
+        total_rows,
         rolled_back: false,
     })
+}
+
+fn text_row(row: &SimpleQueryRow) -> Vec<Option<String>> {
+    (0..row.len())
+        .map(|index| row.get(index).map(str::to_string))
+        .collect()
+}
+
+/// Runs a script and keeps only its last statement's outcome, so earlier results never pile up in
+/// memory.
+async fn script_query(
+    client: &tokio_postgres::Client,
+    sql: &str,
+) -> std::result::Result<ScriptResult, tokio_postgres::Error> {
+    let mut last = ScriptResult::default();
+    let mut current = ScriptResult::default();
+    let stream = client.simple_query_raw(sql).await?;
+    futures_util::pin_mut!(stream);
+    while let Some(message) = stream.try_next().await? {
+        match message {
+            SimpleQueryMessage::RowDescription(columns) => {
+                current.columns = Some(unique_column_names(columns.iter().map(|c| c.name())));
+            }
+            SimpleQueryMessage::Row(row) => {
+                current.total_rows += 1;
+                if current.rows.len() < MAX_RESULT_ROWS {
+                    current.rows.push(text_row(&row));
+                }
+            }
+            SimpleQueryMessage::CommandComplete(affected) => {
+                current.affected = affected;
+                last = std::mem::take(&mut current);
+            }
+            _ => {}
+        }
+    }
+    Ok(last)
 }
 
 /// Startup options sent to every session of a driver (and, through `PGOPTIONS`, to the external
@@ -192,14 +252,19 @@ impl PostgresDriver {
             RecyclingMethod::Fast
         };
         let manager_config = ManagerConfig { recycling_method };
-        let manager = if conn.ssl {
-            Manager::from_config(pg_config, tls::make_connector()?, manager_config)
+        let tls = if conn.ssl {
+            Some(tls::make_connector()?)
         } else {
-            Manager::from_config(pg_config, NoTls, manager_config)
+            None
+        };
+        let manager = match &tls {
+            Some(tls) => Manager::from_config(pg_config, tls.clone(), manager_config),
+            None => Manager::from_config(pg_config, NoTls, manager_config),
         };
 
         let pool = Pool::builder(manager)
             .max_size(5)
+            .wait_timeout(Some(POOL_WAIT_TIMEOUT))
             .runtime(Runtime::Tokio1)
             .build()?;
 
@@ -215,6 +280,7 @@ impl PostgresDriver {
             external_host: host,
             external_port: port,
             read_only: conn.read_only,
+            tls,
         })
     }
 
@@ -267,10 +333,7 @@ impl PostgresDriver {
     ) -> Result<u64> {
         use futures_util::SinkExt;
         let mut client = self.pool.get().await?;
-        let backend_pid = client
-            .query_one("SELECT pg_backend_pid()", &[])
-            .await?
-            .get::<_, i32>(0);
+        let cancel_token = client.cancel_token();
         let copy = async {
             let transaction = client.transaction().await?;
             let sink = transaction.copy_in(copy_sql).await?;
@@ -282,7 +345,7 @@ impl PostgresDriver {
             transaction.commit().await?;
             Ok(copied)
         };
-        self.cancelable(backend_pid, copy, cancel_rx).await
+        self.cancelable(cancel_token, copy, cancel_rx).await
     }
 
     /// Runs read-only catalog queries on one backend inside a `READ ONLY` transaction with an
@@ -311,11 +374,11 @@ impl PostgresDriver {
     /// multi-statement buffer still shows a result, not just a side effect.
     pub async fn simple_query(&self, sql: &str) -> Result<ScriptResult> {
         let client = self.pool.get().await?;
-        let messages = client.simple_query(sql).await;
+        let result = script_query(&client, sql).await;
         let rolled_back = close_open_transaction(client, sql).await;
         Ok(ScriptResult {
-            messages: messages?,
             rolled_back,
+            ..result?
         })
     }
 
@@ -342,12 +405,9 @@ impl PostgresDriver {
         cancel_rx: watch::Receiver<bool>,
     ) -> Result<TextQueryResult> {
         let client = self.pool.get().await?;
-        let backend_pid = client
-            .query_one("SELECT pg_backend_pid()", &[])
-            .await?
-            .get::<_, i32>(0);
+        let cancel_token = client.cancel_token();
         let result = self
-            .cancelable(backend_pid, text_query(&client, sql), cancel_rx)
+            .cancelable(cancel_token, text_query(&client, sql), cancel_rx)
             .await;
         let rolled_back = close_open_transaction(client, sql).await;
         Ok(TextQueryResult {
@@ -365,11 +425,8 @@ impl PostgresDriver {
         cancel_rx: watch::Receiver<bool>,
     ) -> Result<Vec<Row>> {
         let client = self.pool.get().await?;
-        let backend_pid = client
-            .query_one("SELECT pg_backend_pid()", &[])
-            .await?
-            .get::<_, i32>(0);
-        self.cancelable(backend_pid, client.query(sql, params), cancel_rx)
+        let cancel_token = client.cancel_token();
+        self.cancelable(cancel_token, client.query(sql, params), cancel_rx)
             .await
     }
 
@@ -380,28 +437,51 @@ impl PostgresDriver {
         cancel_rx: watch::Receiver<bool>,
     ) -> Result<ScriptResult> {
         let client = self.pool.get().await?;
-        let backend_pid = client
-            .query_one("SELECT pg_backend_pid()", &[])
-            .await?
-            .get::<_, i32>(0);
-        let messages = self
-            .cancelable(backend_pid, client.simple_query(sql), cancel_rx)
+        let cancel_token = client.cancel_token();
+        let result = self
+            .cancelable(cancel_token, script_query(&client, sql), cancel_rx)
             .await;
         let rolled_back = close_open_transaction(client, sql).await;
         Ok(ScriptResult {
-            messages: messages?,
             rolled_back,
+            ..result?
         })
     }
 
-    /// Drives `operation` to completion, cancelling `backend_pid` if the receiver is signalled
+    /// Reads at most `limit` rows of one query inside a `READ ONLY` transaction. The cursor makes
+    /// PostgreSQL itself refuse anything but a plain query, including a `WITH` that changes data,
+    /// and keeps the server from producing the rows beyond the limit.
+    pub async fn query_text_read_only(&self, sql: &str, limit: usize) -> Result<TextQueryResult> {
+        let mut client = self.pool.get().await?;
+        let transaction = client.build_transaction().read_only(true).start().await?;
+        transaction
+            .execute(
+                &format!("DECLARE draco_read NO SCROLL CURSOR FOR {sql}"),
+                &[],
+            )
+            .await?;
+        let result = text_query(
+            transaction.client(),
+            &format!("FETCH FORWARD {limit} FROM draco_read"),
+        )
+        .await?;
+        transaction.rollback().await?;
+        Ok(result)
+    }
+
+    /// Drives `operation` to completion, cancelling it on the server if the receiver is signalled
     /// first. The operation still runs to its end so the server's cancellation error surfaces.
     async fn cancelable<T>(
         &self,
-        backend_pid: i32,
+        cancel_token: CancelToken,
         operation: impl Future<Output = std::result::Result<T, tokio_postgres::Error>>,
         mut cancel_rx: watch::Receiver<bool>,
     ) -> Result<T> {
+        // Cancelled while waiting for a pooled connection: a request sent now could reach the
+        // server before the statement does and have no effect.
+        if *cancel_rx.borrow() {
+            return Err(CoreError::Other("operation cancelled".to_string()));
+        }
         tokio::pin!(operation);
         let cancellation = async {
             loop {
@@ -418,18 +498,28 @@ impl PostgresDriver {
             result = &mut operation => Ok(result?),
             cancelled = &mut cancellation => {
                 if cancelled {
-                    self.cancel_backend(backend_pid).await?;
+                    self.request_cancel(cancel_token).await;
                 }
                 Ok(operation.await?)
             }
         }
     }
 
-    /// Cancels exactly one backend PID, unlike the legacy application-name based fallback.
-    pub async fn cancel_backend(&self, backend_pid: i32) -> Result<()> {
-        self.query("SELECT pg_cancel_backend($1)", &[&backend_pid])
-            .await?;
-        Ok(())
+    /// Asks the server to cancel what one session is running. The request uses its own short-lived
+    /// connection, so it works even when every pooled connection is busy. If it fails, the
+    /// statement keeps running until it ends or reaches `statement_timeout`.
+    async fn request_cancel(&self, token: CancelToken) {
+        let request = async {
+            match &self.tls {
+                Some(tls) => token.cancel_query(tls.clone()).await,
+                None => token.cancel_query(NoTls).await,
+            }
+        };
+        match tokio::time::timeout(CANCEL_TIMEOUT, request).await {
+            Ok(Ok(())) => {}
+            Ok(Err(err)) => tracing::warn!("cancel request failed: {err}"),
+            Err(_) => tracing::warn!("cancel request timed out"),
+        }
     }
 
     /// `pg_cancel_backend()` for whatever this driver's own connections are currently running —
