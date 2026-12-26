@@ -8,55 +8,72 @@
     <link rel="stylesheet" href="./styles.css" />
   </head>
   <body>
+    <svg class="icon-sprite" aria-hidden="true" focusable="false">
+      <symbol id="icon-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-4-4"/></symbol>
+      <symbol id="icon-theme" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M4 12H2m20 0h-2M5 5l1.500 1.500m11 11L19 19M5 19l1.500-1.500m11-11L19 5"/></symbol>
+      <symbol id="icon-moon" viewBox="0 0 24 24"><path d="M20 14.500A8 8 0 0 1 9.500 4a8 8 0 1 0 10.500 10.500z"/></symbol>
+      <symbol id="icon-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+      <symbol id="icon-connections" viewBox="0 0 24 24"><path d="M9 3v5m6-5v5M6 8h12v3a6 6 0 0 1-12 0zM12 17v4"/></symbol>
+      <symbol id="icon-query" viewBox="0 0 24 24"><path d="m5 8 4 4-4 4m7 0h7"/></symbol>
+      <symbol id="icon-dashboard" viewBox="0 0 24 24"><path d="M4 19V10m5 9V5m5 14v-7m5 7V8"/></symbol>
+      <symbol id="icon-programming" viewBox="0 0 24 24"><path d="M9 20c3 0 2-16 6-16M7 10h8"/></symbol>
+      <symbol id="icon-admin" viewBox="0 0 24 24"><path d="M12 3 5 6v5c0 5 3 8 7 10 4-2 7-5 7-10V6z"/></symbol>
+      <symbol id="icon-assistant" viewBox="0 0 24 24"><path d="m12 4 2 6 6 2-6 2-2 6-2-6-6-2 6-2z"/></symbol>
+      <symbol id="icon-preferences" viewBox="0 0 24 24"><path d="M4 7h10m4 0h2M4 17h2m4 0h10"/><circle cx="16" cy="7" r="2"/><circle cx="8" cy="17" r="2"/></symbol>
+      <symbol id="icon-table" viewBox="0 0 24 24"><rect x="4" y="5" width="16" height="14" rx="2"/><path d="M4 10h16M10 10v9"/></symbol>
+      <symbol id="icon-tree" viewBox="0 0 24 24"><path d="M5 4v14h5M5 9h5M14 9h6M14 18h6"/></symbol>
+      <symbol id="icon-down" viewBox="0 0 24 24"><path d="m7 10 5 5 5-5"/></symbol>
+      <symbol id="icon-play" viewBox="0 0 24 24"><path fill="currentColor" d="M8 5v14l11-7z"/></symbol>
+      <symbol id="icon-more" viewBox="0 0 24 24"><path stroke-width="3" d="M5 12h.01M12 12h.01M19 12h.01"/></symbol>
+    </svg>
     <div class="app-shell">
-      <aside class="sidebar" aria-label="Main navigation" data-i18n-aria-label="app.mainNavigation">
-        <div class="brand">
-          <div class="brand-identity"><span class="brand-mark">D</span><span class="brand-name">Draco</span></div>
-          <button class="sidebar-toggle" id="sidebar-toggle" type="button" title="Hide sidebar" aria-label="Hide sidebar" data-i18n-title="sidebar.hide" data-i18n-aria-label="sidebar.hide" aria-expanded="true">
-            <svg aria-hidden="true" viewBox="0 0 24 24" focusable="false"><path d="m15 18-6-6 6-6" /></svg>
-          </button>
+      <header class="topbar" data-tauri-drag-region>
+        <span class="brand-mark" aria-hidden="true">D</span>
+        <h1 class="sr-only" id="page-title" data-i18n="nav.connections">Connections</h1>
+        <button class="connection-switcher" id="connection-switcher" type="button" aria-haspopup="menu" title="Switch connection" data-i18n-title="switcher.title"><span id="active-connection-name" data-i18n="switcher.none">No connection</span><span id="active-connection-badges"></span><svg class="icon" aria-hidden="true" focusable="false"><use href="#icon-down" /></svg></button>
+        <button class="search-trigger" id="open-command-palette" type="button" aria-haspopup="dialog"><svg class="icon" aria-hidden="true" focusable="false"><use href="#icon-search" /></svg><span data-i18n="app.search">Search tables, columns and actions</span><kbd>Ctrl K</kbd></button>
+        <button class="icon-button" id="theme-toggle" type="button" title="Use light theme" aria-label="Use light theme"><svg class="icon" aria-hidden="true" focusable="false"><use href="#icon-theme" /></svg></button>
+        <div class="window-controls" aria-label="Window controls" data-i18n-aria-label="app.windowControls">
+          <button class="window-control" id="window-minimize" type="button" title="Minimize" aria-label="Minimize" data-i18n-title="window.minimize" data-i18n-aria-label="window.minimize">−</button>
+          <button class="window-control" id="window-maximize" type="button" title="Maximize" aria-label="Maximize" data-i18n-title="window.maximize" data-i18n-aria-label="window.maximize">□</button>
+          <button class="window-control close" id="window-close" type="button" title="Close" aria-label="Close" data-i18n-title="window.close" data-i18n-aria-label="window.close">×</button>
         </div>
+      </header>
+      <div class="app-body">
+      <aside class="sidebar" aria-label="Main navigation" data-i18n-aria-label="app.mainNavigation">
         <nav>
-          <button class="nav-item active" data-icon="↔" data-view="connections" aria-current="page" title="Connections" type="button" data-i18n="nav.connections" data-i18n-title="nav.connections">Connections</button>
-          <button class="nav-item" data-icon="▦" data-view="dashboard" title="Dashboard" type="button" data-i18n="nav.dashboard" data-i18n-title="nav.dashboard">Dashboard</button>
-          <button class="nav-item" data-icon="◈" data-view="explorer" title="Explorer" type="button" data-i18n="nav.explorer" data-i18n-title="nav.explorer">Explorer</button>
-          <button class="nav-item" data-icon="ƒ" data-view="programming" title="Programming" type="button" data-i18n="nav.programming" data-i18n-title="nav.programming">Programming</button>
-          <button class="nav-item" data-icon="⚙" data-view="admin" title="Administration" type="button" data-i18n="nav.admin" data-i18n-title="nav.admin">Administration</button>
-          <button class="nav-item" data-icon="✦" data-view="assistant" title="Assistant" type="button" data-i18n="nav.assistant" data-i18n-title="nav.assistant">Assistant</button>
-          <button class="nav-item" data-icon="⌘" data-view="query" title="SQL Editor" type="button" data-i18n="nav.query" data-i18n-title="nav.query">SQL Editor</button>
-          <button class="nav-item" data-icon="◉" data-view="preferences" title="Preferences" type="button" data-i18n="nav.preferences" data-i18n-title="nav.preferences">Preferences</button>
+          <button class="nav-item" data-view="query" title="SQL Editor" aria-label="SQL Editor" type="button" data-i18n-title="nav.query" data-i18n-aria-label="nav.query"><svg class="icon" aria-hidden="true" focusable="false"><use href="#icon-query" /></svg></button>
+          <button class="nav-item active" data-view="connections" aria-current="page" title="Connections" aria-label="Connections" type="button" data-i18n-title="nav.connections" data-i18n-aria-label="nav.connections"><svg class="icon" aria-hidden="true" focusable="false"><use href="#icon-connections" /></svg></button>
+          <button class="nav-item" data-view="dashboard" title="Dashboard" aria-label="Dashboard" type="button" data-i18n-title="nav.dashboard" data-i18n-aria-label="nav.dashboard"><svg class="icon" aria-hidden="true" focusable="false"><use href="#icon-dashboard" /></svg></button>
+          <button class="nav-item" data-view="programming" title="Programming" aria-label="Programming" type="button" data-i18n-title="nav.programming" data-i18n-aria-label="nav.programming"><svg class="icon" aria-hidden="true" focusable="false"><use href="#icon-programming" /></svg></button>
+          <button class="nav-item" data-view="admin" title="Administration" aria-label="Administration" type="button" data-i18n-title="nav.admin" data-i18n-aria-label="nav.admin"><svg class="icon" aria-hidden="true" focusable="false"><use href="#icon-admin" /></svg></button>
+          <button class="nav-item" data-view="assistant" title="Assistant" aria-label="Assistant" type="button" data-i18n-title="nav.assistant" data-i18n-aria-label="nav.assistant"><svg class="icon" aria-hidden="true" focusable="false"><use href="#icon-assistant" /></svg></button>
         </nav>
-        <div class="sidebar-footer"><span class="status-dot"></span><span id="health-label" data-i18n="health.starting">Starting backend…</span></div>
+        <button class="nav-item" id="sidebar-toggle" type="button" title="Hide objects" aria-label="Hide objects" data-i18n-title="sidebar.hide" data-i18n-aria-label="sidebar.hide" aria-controls="object-pane" aria-expanded="true"><svg class="icon" aria-hidden="true" focusable="false"><use href="#icon-tree" /></svg></button>
+        <button class="nav-item" data-view="preferences" title="Preferences" aria-label="Preferences" type="button" data-i18n-title="nav.preferences" data-i18n-aria-label="nav.preferences"><svg class="icon" aria-hidden="true" focusable="false"><use href="#icon-preferences" /></svg></button>
       </aside>
+      <aside class="object-pane" id="object-pane" aria-label="Explorer" data-i18n-aria-label="nav.explorer">
+        <div class="object-pane-heading"><input class="explorer-filter" id="explorer-filter" type="search" placeholder="Filter schemas and objects" aria-label="Filter schemas and objects" data-i18n-placeholder="explorer.filter" data-i18n-aria-label="explorer.filter" autocomplete="off" /><details class="action-menu"><summary title="New object" aria-label="New object" data-i18n-title="explorer.newObject" data-i18n-aria-label="explorer.newObject"><svg class="icon" aria-hidden="true" focusable="false"><use href="#icon-plus" /></svg></summary><div class="action-menu-list"><button class="menu-action" id="new-table" type="button" disabled data-i18n="explorer.newTable">New table</button><button class="menu-action" id="new-function" type="button" disabled data-i18n="explorer.newFunction">New function</button><button class="menu-action" id="new-procedure" type="button" disabled data-i18n="explorer.newProcedure">New procedure</button><button class="menu-action" id="new-sequence" type="button" disabled data-i18n="explorer.newSequence">New sequence</button><button class="menu-action" id="new-trigger" type="button" disabled data-i18n="explorer.newTrigger">New trigger</button><button class="menu-action" id="new-schema" type="button" disabled data-i18n="explorer.newSchema">New schema</button><button class="menu-action" id="open-erd" type="button" disabled data-i18n="explorer.openErd">Open ERD</button></div></details></div>
+        <div id="explorer-tree" class="tree-pane"></div>
+      </aside>
+      <div class="splitter vertical" id="object-pane-splitter" role="separator" aria-orientation="vertical" aria-label="Object tree width" data-i18n-aria-label="sidebar.width" aria-controls="object-pane" aria-valuemin="200" aria-valuemax="720" aria-valuenow="280" tabindex="0"></div>
       <main class="workspace">
-        <header class="topbar" data-tauri-drag-region>
-          <div><span class="eyebrow" data-i18n="app.eyebrow">POSTGRESQL WORKBENCH</span><h1 id="page-title" data-i18n="nav.connections">Connections</h1></div>
-          <div class="topbar-actions">
-            <span class="badge" id="connection-count">0 connections</span>
-            <button class="button small" id="open-command-palette" type="button" aria-haspopup="dialog" data-i18n="app.search">⌘K Search</button>
-            <div class="window-controls" aria-label="Window controls" data-i18n-aria-label="app.windowControls">
-              <button class="window-control" id="window-minimize" type="button" title="Minimize" aria-label="Minimize" data-i18n-title="window.minimize" data-i18n-aria-label="window.minimize">−</button>
-              <button class="window-control" id="window-maximize" type="button" title="Maximize" aria-label="Maximize" data-i18n-title="window.maximize" data-i18n-aria-label="window.maximize">□</button>
-              <button class="window-control close" id="window-close" type="button" title="Close" aria-label="Close" data-i18n-title="window.close" data-i18n-aria-label="window.close">×</button>
-            </div>
+        <div class="document-bar" id="document-bar" hidden>
+          <div class="query-tabs" id="query-tabs" role="tablist" aria-label="Open documents" data-i18n-aria-label="query.openTabs"></div>
+          <div class="query-workspace-nav" id="query-workspace-nav" role="tablist" aria-label="SQL workspace sections" data-i18n-aria-label="query.sections">
+            <button class="query-workspace-tab active" data-query-workspace="editor" type="button" role="tab" aria-selected="true" data-i18n="query.sectionEditor">Editor</button>
+            <button class="query-workspace-tab" data-query-workspace="history" type="button" role="tab" aria-selected="false" data-i18n="history.title">History</button>
+            <button class="query-workspace-tab" data-query-workspace="snippets" type="button" role="tab" aria-selected="false" data-i18n="snippets.title">Snippets</button>
           </div>
-        </header>
+        </div>
         <div class="workspace-content">
         <section id="view-connections" class="view active">
-          <section class="hero-panel">
-            <div>
-              <span class="eyebrow" data-i18n="connections.heroEyebrow">TAURI SHELL</span>
-              <h2 data-i18n="connections.heroTitle">A safer home for your database work.</h2>
-              <p data-i18n="connections.heroBody">Credentials stay in the system Secret Service. The frontend receives only typed connection metadata and explicit status.</p>
-            </div>
-            <div class="health-card"><span class="status-dot"></span><strong id="health-value" data-i18n="health.checking">Checking health</strong><small data-i18n="health.bridge">Rust ↔ frontend bridge</small></div>
-          </section>
           <section class="panel">
-            <div class="panel-heading"><div><span class="eyebrow" data-i18n="connections.savedEyebrow">SAVED CONNECTIONS</span><h2 data-i18n="connections.title">Connections</h2></div><div class="form-actions"><button class="button" id="import-connections" type="button" data-i18n="connectionImport.open">Import…</button><button class="button primary" id="new-connection" type="button" data-i18n="connections.new">New connection</button></div></div>
+            <div class="panel-heading"><div><h2 data-i18n="connections.title">Connections</h2><small class="heading-detail" id="connection-count"></small></div><div class="form-actions"><button class="button" id="import-connections" type="button" data-i18n="connectionImport.open">Import…</button><button class="button primary" id="new-connection" type="button" data-i18n="connections.new">New connection</button></div></div>
             <div id="connection-list" class="connection-list"></div>
           </section>
           <form id="connection-form" class="panel form-panel" hidden>
-            <div class="panel-heading"><div><span class="eyebrow" data-i18n="connectionForm.eyebrow">CONNECTION SETUP</span><h2 id="form-title" data-i18n="connectionForm.newTitle">New connection</h2></div><button class="button" id="cancel-connection" type="button" data-i18n="connectionForm.cancel">Cancel</button></div>
+            <div class="panel-heading"><div><h2 id="form-title" data-i18n="connectionForm.newTitle">New connection</h2></div><button class="button" id="cancel-connection" type="button" data-i18n="connectionForm.cancel">Cancel</button></div>
             <input id="connection-id" type="hidden" />
             <div class="connection-url-row">
               <label><span data-i18n="connectionUrl.label">Connection URL</span><input id="connection-url" type="password" autocomplete="off" spellcheck="false" placeholder="postgresql://user@host:5432/database" data-i18n-placeholder="connectionUrl.placeholder" /></label>
@@ -101,50 +118,47 @@
           </form>
         </section>
         <section id="view-explorer" class="view" hidden>
-          <section class="panel explorer-panel">
-            <div class="panel-heading"><div><span class="eyebrow" data-i18n="explorer.eyebrow">LAZY INTROSPECTION</span><h2 data-i18n="nav.explorer">Explorer</h2></div><div class="form-actions explorer-actions"><input class="explorer-filter" id="explorer-filter" type="search" placeholder="Filter schemas and objects" aria-label="Filter schemas and objects" data-i18n-placeholder="explorer.filter" data-i18n-aria-label="explorer.filter" autocomplete="off" /><span class="badge" id="explorer-status" data-i18n="explorer.selectConnection">Select a connection</span><button class="button small" id="new-schema" type="button" disabled data-i18n="explorer.newSchema">New schema</button><button class="button small" id="new-table" type="button" disabled data-i18n="explorer.newTable">New table</button><button class="button small" id="new-function" type="button" disabled data-i18n="explorer.newFunction">New function</button><button class="button small" id="new-procedure" type="button" disabled data-i18n="explorer.newProcedure">New procedure</button><button class="button small" id="new-sequence" type="button" disabled data-i18n="explorer.newSequence">New sequence</button><button class="button small" id="new-trigger" type="button" disabled data-i18n="explorer.newTrigger">New trigger</button><button class="button small" id="open-erd" type="button" disabled data-i18n="explorer.openErd">Open ERD</button></div></div>
-            <div class="explorer-layout"><div id="explorer-tree" class="tree-pane"></div><div id="explorer-detail" class="tree-pane explorer-detail"><div id="detail-empty" class="empty-state"><strong data-i18n="explorer.chooseObject">Select a table or view</strong><span data-i18n="explorer.chooseObjectHint">Its data, columns and DDL open here. Right-click a row for more actions.</span></div><div id="detail-panel" hidden><div class="panel-heading"><div><span class="eyebrow" id="detail-eyebrow" data-i18n="assistant.tableDetail">TABLE DETAIL</span><h2 id="detail-title"></h2></div><span class="badge" id="detail-summary" data-i18n="erd.loading">Loading</span></div><div id="detail-content" class="detail-content"></div></div></div></div>
-          </section>
+          <div id="explorer-detail" class="explorer-detail"><div id="detail-empty" class="empty-state"><strong data-i18n="explorer.chooseObject">Select a table or view</strong><span data-i18n="explorer.chooseObjectHint">Its data, columns and DDL open here. Right-click a row for more actions.</span></div><div id="detail-panel" hidden><div class="panel-heading"><div><span class="eyebrow" id="detail-eyebrow" data-i18n="assistant.tableDetail">Table detail</span><h2 id="detail-title"></h2></div><span class="badge" id="detail-summary" data-i18n="erd.loading">Loading</span></div><div id="detail-content" class="detail-content"></div></div></div>
         </section>
         <section id="view-programming" class="view" hidden>
           <section class="panel programming-panel">
             <div class="panel-heading">
-              <div><span class="eyebrow" data-i18n="programming.databaseCode">DATABASE CODE</span><h2 data-i18n="nav.programming">Programming</h2></div>
+              <div><h2 data-i18n="nav.programming">Programming</h2></div>
               <div class="form-actions programming-controls">
-                <select id="programming-connection" aria-label="Programming connection" data-i18n-aria-label="programming.programmingConnection"><option value="" data-i18n="common.selectConnected">Select a connected connection</option></select>
+                <span class="screen-connection"><select id="programming-connection" aria-label="Programming connection" data-i18n-aria-label="programming.programmingConnection"><option value="" data-i18n="common.selectConnected">Select a connected connection</option></select></span>
                 <select id="programming-schema" aria-label="Programming schema" data-i18n-aria-label="programming.programmingSchema" disabled><option value="" data-i18n="programming.selectASchema">Select a schema</option></select>
-                <button class="button small" id="programming-new-function" type="button" disabled><span class="button-icon" aria-hidden="true">ƒ</span><span data-i18n="explorer.newFunction">New function</span></button>
-                <button class="button small" id="programming-new-procedure" type="button" disabled><span class="button-icon" aria-hidden="true">▣</span><span data-i18n="explorer.newProcedure">New procedure</span></button>
-                <button class="button small" id="programming-new-trigger" type="button" disabled><span class="button-icon" aria-hidden="true">⚡</span><span data-i18n="explorer.newTrigger">New trigger</span></button>
-                <button class="button small" id="programming-new-view" type="button" disabled><span class="button-icon" aria-hidden="true">◫</span><span data-i18n="programming.newView">New view</span></button>
+                <button class="button small" id="programming-new-function" type="button" disabled><span data-i18n="explorer.newFunction">New function</span></button>
+                <button class="button small" id="programming-new-procedure" type="button" disabled><span data-i18n="explorer.newProcedure">New procedure</span></button>
+                <button class="button small" id="programming-new-trigger" type="button" disabled><span data-i18n="explorer.newTrigger">New trigger</span></button>
+                <button class="button small" id="programming-new-view" type="button" disabled><span data-i18n="programming.newView">New view</span></button>
               </div>
             </div>
             <div id="programming-status" class="form-status" role="status"></div>
             <div class="programming-repository-bar" aria-label="Source control workspace" data-i18n-aria-label="programming.sourceControlWorkspace">
-              <div class="programming-repository-identity"><span class="repo-mark">⌘</span><div><span class="eyebrow" data-i18n="programming.sourceControl">SOURCE CONTROL</span><strong id="programming-repository-label" data-i18n="programmingGit.selectARepository">Select a repository</strong></div></div>
+              <div class="programming-repository-identity"><span class="repo-mark">⌘</span><div><span class="eyebrow" data-i18n="programming.sourceControl">Source control</span><strong id="programming-repository-label" data-i18n="programmingGit.selectARepository">Select a repository</strong></div></div>
               <label><span data-i18n="programming.repository">Repository</span><select id="programming-repository"><option value="" data-i18n="programmingGit.connectGithubInPreferences">Connect GitHub in Preferences</option></select></label>
               <label><span data-i18n="programming.branch">Branch</span><select id="programming-workspace-branch"><option value="" data-i18n="programmingGit.chooseABranch">Choose a branch</option></select></label>
               <span class="source-state" id="programming-source-state" data-i18n="programming.noFileSelected">No file selected</span>
-              <button class="button small" id="programming-choose-workspace" type="button"><span class="button-icon" aria-hidden="true">⌂</span><span data-i18n="programming.chooseFolder">Choose folder</span></button>
-              <button class="button small danger" id="programming-clear-workspace" type="button"><span class="button-icon" aria-hidden="true">×</span><span data-i18n="programming.clearWorkspace">Clear workspace</span></button>
-              <button class="button small" id="programming-refresh-source" type="button"><span class="button-icon" aria-hidden="true">↻</span><span data-i18n="table.refresh">Refresh</span></button>
+              <button class="button small" id="programming-choose-workspace" type="button"><span data-i18n="programming.chooseFolder">Choose folder</span></button>
+              <button class="button small danger" id="programming-clear-workspace" type="button"><span data-i18n="programming.clearWorkspace">Clear workspace</span></button>
+              <button class="button small" id="programming-refresh-source" type="button"><span data-i18n="table.refresh">Refresh</span></button>
             </div>
             <div id="programming-browser-screen" class="programming-browser-screen">
               <div class="programming-browser" aria-label="Database code objects" data-i18n-aria-label="programming.databaseCodeObjects">
-                <section class="programming-local-files" aria-label="Local SQL files" data-i18n-aria-label="programming.localSqlFiles"><div class="programming-local-files-heading"><div><span class="eyebrow" data-i18n="programming.localWorkspace">LOCAL WORKSPACE</span><h3 data-i18n="programming.sqlFiles">SQL files</h3></div><div class="form-actions"><span class="badge" id="programming-local-files-count">0</span><button class="button small danger" id="programming-clear-workspace-local" type="button"><span class="button-icon" aria-hidden="true">×</span><span data-i18n="programming.removeWorkspace">Remove workspace</span></button></div></div><div id="programming-local-files-list" class="programming-local-files-list"><div class="empty-state compact" data-i18n="programming.chooseAWorkspaceFolderTo">Choose a workspace folder to browse files.</div></div></section>
+                <section class="programming-local-files" aria-label="Local SQL files" data-i18n-aria-label="programming.localSqlFiles"><div class="programming-local-files-heading"><div><h3 data-i18n="programming.sqlFiles">SQL files</h3></div><div class="form-actions"><span class="badge" id="programming-local-files-count">0</span><button class="button small danger" id="programming-clear-workspace-local" type="button"><span data-i18n="programming.removeWorkspace">Remove workspace</span></button></div></div><div id="programming-local-files-list" class="programming-local-files-list"><div class="empty-state compact" data-i18n="programming.chooseAWorkspaceFolderTo">Choose a workspace folder to browse files.</div></div></section>
                 <div id="programming-content" class="programming-content"><div class="empty-state"><strong data-i18n="programming.chooseAConnectionAndSchema">Choose a connection and schema</strong><span data-i18n="programming.viewsFunctionsProceduresAndTriggers">Views, functions, procedures and triggers will appear here.</span></div></div>
               </div>
             </div>
               <section id="programming-editor-screen" class="programming-editor-panel" aria-label="Database code editor" data-i18n-aria-label="programming.databaseCodeEditor" hidden>
                 <div class="programming-editor-heading">
-                  <div class="programming-editor-identity"><button class="button small" id="programming-back" type="button"><span class="button-icon" aria-hidden="true">←</span><span data-i18n="programming.back">Back</span></button><div><span class="eyebrow" id="programming-editor-kind" data-i18n="programming.codeEditor">CODE EDITOR</span><h3 id="programming-editor-title" data-i18n="programming.selectAnObject">Select an object</h3></div></div>
+                  <div class="programming-editor-identity"><button class="button small" id="programming-back" type="button"><span data-i18n="programming.back">Back</span></button><div><span class="eyebrow" id="programming-editor-kind" data-i18n="programming.codeEditor">Code editor</span><h3 id="programming-editor-title" data-i18n="programming.selectAnObject">Select an object</h3></div></div>
                   <div class="form-actions">
-                    <button class="button small" id="programming-reload" type="button" disabled><span class="button-icon" aria-hidden="true">↻</span><span data-i18n="programming.reload">Reload</span></button>
-                    <button class="button small" id="programming-validate" type="button" disabled><span class="button-icon" aria-hidden="true">✓</span><span data-i18n="definition.validate">Validate</span></button>
-                    <button class="button small" id="programming-review-ai" type="button" disabled><span class="button-icon" aria-hidden="true">✦</span><span data-i18n="programming.reviewWithAi">Review with AI</span></button>
-                    <button class="button small" id="programming-save-file" type="button" disabled><span class="button-icon" aria-hidden="true">▣</span><span data-i18n="programming.saveFile">Save file</span></button>
-                    <button class="button small primary" id="programming-save" type="button" disabled><span class="button-icon" aria-hidden="true">⚙</span><span data-i18n="programming.compile">Compile</span></button>
-                    <button class="button small success" id="programming-run" type="button" disabled><span class="button-icon" aria-hidden="true">▶</span><span data-i18n="programming.run">Run</span></button>
+                    <button class="button small" id="programming-reload" type="button" disabled><span data-i18n="programming.reload">Reload</span></button>
+                    <button class="button small" id="programming-validate" type="button" disabled><span data-i18n="definition.validate">Validate</span></button>
+                    <button class="button small" id="programming-review-ai" type="button" disabled><span data-i18n="programming.reviewWithAi">Review with AI</span></button>
+                    <button class="button small" id="programming-save-file" type="button" disabled><span data-i18n="programming.saveFile">Save file</span></button>
+                    <button class="button small primary" id="programming-save" type="button" disabled><span data-i18n="programming.compile">Compile</span></button>
+                    <button class="button small success" id="programming-run" type="button" disabled><span data-i18n="programming.run">Run</span></button>
                   </div>
                 </div>
                 <div id="programming-function-form" class="programming-function-form" hidden>
@@ -191,8 +205,8 @@
                     <button class="button small" id="programming-github-load" type="button" disabled data-i18n="programming.loadBranch">Load branch</button>
                     <button class="button small" id="programming-github-diff-deployed" type="button" disabled data-i18n="programming.diffDeployed">Diff deployed</button>
                     <button class="button small" id="programming-github-diff-branches" type="button" disabled data-i18n="programming.diffBranches">Diff branches</button>
-                    <button class="button small" id="programming-github-commit" type="button" disabled><span class="button-icon" aria-hidden="true">●</span>Commit</button>
-                    <button class="button small primary" id="programming-github-push" type="button" disabled><span class="button-icon" aria-hidden="true">↑</span>Push</button>
+                    <button class="button small" id="programming-github-commit" type="button" disabled>Commit</button>
+                    <button class="button small primary" id="programming-github-push" type="button" disabled>Push</button>
                     <button class="button small primary" id="programming-github-pr" type="button" disabled data-i18n="programming.createPr">Create PR</button>
                   </div>
                 </div>
@@ -203,21 +217,22 @@
                 </form>
                 <div class="sql-editor-wrap programming-editor-wrap">
                   <pre class="sql-editor-highlight" id="programming-editor-highlight" aria-hidden="true"></pre>
-                  <textarea id="programming-editor" spellcheck="false" autocomplete="off" disabled placeholder="Select a view, function, procedure or trigger to edit its definition." data-i18n-placeholder="programming.selectAViewFunctionProcedure"></textarea>
+                  <textarea id="programming-editor" aria-label="Database code editor" data-i18n-aria-label="programming.databaseCodeEditor" spellcheck="false" autocomplete="off" disabled placeholder="Select a view, function, procedure or trigger to edit its definition." data-i18n-placeholder="programming.selectAViewFunctionProcedure"></textarea>
                   <ul class="sql-autocomplete" id="programming-sql-autocomplete" hidden role="listbox" aria-label="SQL suggestions" data-i18n-aria-label="query.suggestions"></ul>
                 </div>
                 <div id="programming-ddl-preview-wrap" class="programming-ddl-preview-wrap" hidden>
-                  <span class="eyebrow" data-i18n="programming.assembledSql">ASSEMBLED SQL</span>
+                  <span class="eyebrow" data-i18n="programming.assembledSql">Assembled SQL</span>
                   <pre id="programming-ddl-preview" class="object-sql-preview"></pre>
                 </div>
+                <div class="splitter" id="programming-splitter" role="separator" aria-orientation="horizontal" aria-label="Editor height" data-i18n-aria-label="query.editorHeight" aria-controls="programming-editor" aria-valuemin="160" aria-valuemax="1600" aria-valuenow="430" tabindex="0"></div>
                 <div class="programming-editor-footer"><div id="programming-editor-status" class="form-status" role="status" data-i18n="programming.selectAnObjectToStart">Select an object to start editing.</div><span class="query-hint" data-i18n="dashboard.ctrlSSavesCtrlEnter">Ctrl+S saves. Ctrl+Enter validates functions and procedures.</span></div>
-                <section id="programming-execution-output" class="programming-execution-output" hidden aria-live="polite"><div class="execution-heading"><div><span class="eyebrow" data-i18n="dashboard.executionOutput">EXECUTION OUTPUT</span><strong id="programming-execution-summary" data-i18n="query.ready">Ready</strong></div><button class="button small" id="programming-clear-output" type="button" data-i18n="history.clearAction">Clear</button></div><pre id="programming-execution-result"></pre></section>
+                <section id="programming-execution-output" class="programming-execution-output" hidden aria-live="polite"><div class="execution-heading"><div><span class="eyebrow" data-i18n="dashboard.executionOutput">Execution output</span><strong id="programming-execution-summary" data-i18n="query.ready">Ready</strong></div><button class="button small" id="programming-clear-output" type="button" data-i18n="history.clearAction">Clear</button></div><pre id="programming-execution-result"></pre></section>
                 <pre id="programming-github-diff" class="github-diff" hidden></pre>
               </section>
           </section>
         </section>
         <section id="view-dashboard" class="view" hidden>
-          <section class="panel"><div class="panel-heading"><div><span class="eyebrow" data-i18n="admin.databaseOverview">DATABASE OVERVIEW</span><h2 data-i18n="nav.dashboard">Dashboard</h2></div><select id="dashboard-connection"><option value="" data-i18n="common.selectConnected">Select a connected connection</option></select></div><div id="dashboard-content" class="dashboard-content"><div class="empty-state"><strong data-i18n="explorer.chooseConnection">Choose a connection</strong><span data-i18n="admin.kpisAndDatabaseHealthLoad">KPIs and database health load from PostgreSQL.</span></div></div></section>
+          <section class="panel"><div class="panel-heading"><div><h2 data-i18n="nav.dashboard">Dashboard</h2></div><span class="screen-connection"><select id="dashboard-connection"><option value="" data-i18n="common.selectConnected">Select a connected connection</option></select></span></div><div id="dashboard-content" class="dashboard-content"><div class="empty-state"><strong data-i18n="explorer.chooseConnection">Choose a connection</strong><span data-i18n="admin.kpisAndDatabaseHealthLoad">KPIs and database health load from PostgreSQL.</span></div></div></section>
         </section>
         <section id="view-admin" class="view" hidden>
           <div class="admin-workspace-nav" role="tablist" aria-label="Administration sections" data-i18n-aria-label="admin.administrationSections">
@@ -226,10 +241,10 @@
             <button class="admin-workspace-tab" data-admin-workspace="schema-diff" type="button" role="tab" aria-selected="false" data-i18n="schemaDiff.tab">Schema diff</button>
           </div>
           <div class="admin-workspace-panel" data-admin-workspace-panel="administration">
-          <section class="panel"><div class="panel-heading"><div><span class="eyebrow" data-i18n="admin.operations">OPERATIONS</span><h2 data-i18n="nav.admin">Administration</h2></div><select id="admin-connection"><option value="" data-i18n="common.selectConnected">Select a connected connection</option></select></div><div id="admin-tabs" class="admin-tabs" role="tablist" aria-label="Administration tools" data-i18n-aria-label="admin.administrationTools" hidden></div><div id="admin-content" class="admin-content"><div class="empty-state"><strong data-i18n="explorer.chooseConnection">Choose a connection</strong><span data-i18n="admin.rolesPgCronActivityLocks">Roles, pg_cron, activity, locks, extensions and query stats.</span></div></div></section>
+          <section class="panel"><div class="panel-heading"><div><h2 data-i18n="nav.admin">Administration</h2></div><span class="screen-connection"><select id="admin-connection"><option value="" data-i18n="common.selectConnected">Select a connected connection</option></select></span></div><div id="admin-tabs" class="admin-tabs" role="tablist" aria-label="Administration tools" data-i18n-aria-label="admin.administrationTools" hidden></div><div id="admin-content" class="admin-content"><div class="empty-state"><strong data-i18n="explorer.chooseConnection">Choose a connection</strong><span data-i18n="admin.rolesPgCronActivityLocks">Roles, pg_cron, activity, locks, extensions and query stats.</span></div></div></section>
           </div>
           <section class="panel admin-workspace-panel" data-admin-workspace-panel="backup" hidden>
-            <div class="panel-heading"><div><span class="eyebrow" data-i18n="admin.dataProtection">DATA PROTECTION</span><h2 data-i18n="palette.backupRestore">Backup &amp; Restore</h2></div><select id="backup-connection"><option value="" data-i18n="common.selectConnected">Select a connected connection</option></select></div>
+            <div class="panel-heading"><div><h2 data-i18n="palette.backupRestore">Backup &amp; Restore</h2></div><span class="screen-connection"><select id="backup-connection"><option value="" data-i18n="common.selectConnected">Select a connected connection</option></select></span></div>
             <div class="form-grid backup-grid">
               <label><span data-i18n="admin.backupFileOrDirectory">Backup file or directory</span><span class="file-picker-row"><input id="backup-output" placeholder="Choose a destination" data-i18n-placeholder="admin.chooseADestination" readonly /><button class="button small" id="choose-backup-output" type="button" data-i18n="admin.choose">Choose…</button></span></label>
               <label><span data-i18n="admin.format">Format</span><select id="backup-format"><option value="custom" data-i18n="admin.custom">Custom</option><option value="plain" data-i18n="table.plainSql">Plain SQL</option><option value="directory" data-i18n="table.directory">Directory</option></select></label>
@@ -241,7 +256,7 @@
             <pre id="backup-log" class="operation-log"></pre>
           </section>
           <section class="panel admin-workspace-panel schema-diff-panel" data-admin-workspace-panel="schema-diff" hidden>
-            <div class="panel-heading"><div><span class="eyebrow" data-i18n="schemaDiff.eyebrow">COMPARE</span><h2 data-i18n="schemaDiff.title">Schema diff</h2></div></div>
+            <div class="panel-heading"><div><h2 data-i18n="schemaDiff.title">Schema diff</h2></div></div>
             <p class="schema-diff-description" data-i18n="schemaDiff.description">Compares tables (columns, constraints, indexes, triggers), views, functions, procedures and sequences, and writes the SQL that makes the target match the source. Nothing runs here: open the script in the SQL editor to review and execute it.</p>
             <div class="schema-diff-sides">
               <fieldset><legend data-i18n="schemaDiff.source">Source (desired state)</legend>
@@ -268,53 +283,47 @@
           </section>
         </section>
         <section id="view-erd" class="view" hidden>
-          <section class="panel"><div class="panel-heading"><div><span class="eyebrow" data-i18n="assistant.relationshipMap">RELATIONSHIP MAP</span><h2 id="erd-title" data-i18n="nav.erd">ERD</h2></div><span class="badge" id="erd-summary" data-i18n="erd.loading">Loading</span></div><div id="erd-content" class="erd-content"></div></section>
+          <section class="panel"><div class="panel-heading"><div><h2 id="erd-title" data-i18n="nav.erd">ERD</h2></div><span class="badge" id="erd-summary" data-i18n="erd.loading">Loading</span></div><div id="erd-content" class="erd-content"></div></section>
         </section>
         <section id="view-assistant" class="view" hidden>
           <section class="panel">
-            <div class="panel-heading"><div class="assistant-heading-identity"><button class="button small" id="assistant-back" type="button" hidden data-i18n="assistant.back">← Back</button><div><span class="eyebrow" data-i18n="query.readOnlyAdvisor">READ-ONLY ADVISOR</span><h2 data-i18n="query.aiAssistant">AI Assistant</h2></div></div><select id="assistant-connection"><option value="" data-i18n="common.selectConnected">Select a connected connection</option></select></div>
+            <div class="panel-heading"><div class="assistant-heading-identity"><button class="button small" id="assistant-back" type="button" hidden data-i18n="assistant.back">← Back</button><div><h2 data-i18n="query.aiAssistant">AI Assistant</h2></div></div><span class="screen-connection"><select id="assistant-connection"><option value="" data-i18n="common.selectConnected">Select a connected connection</option></select></span></div>
             <div id="assistant-history" class="assistant-history"><div class="empty-state"><strong data-i18n="assistant.askAboutAQuerySchema">Ask about a query, schema, or execution plan</strong><span data-i18n="assistant.theAssistantCanInspectThe">The assistant can inspect the connected database but never changes it.</span></div></div>
-            <div class="assistant-compose"><textarea id="assistant-message" rows="3" placeholder="How can I improve this query?" data-i18n-placeholder="assistant.howCanIImproveThis"></textarea><div class="form-actions"><button class="button small danger" id="clear-assistant" type="button" data-i18n="history.clearAction">Clear</button><button class="button primary" id="send-assistant" type="button" data-i18n="query.send">Send</button></div></div>
+            <div class="assistant-compose"><textarea id="assistant-message" aria-label="Assistant" data-i18n-aria-label="nav.assistant" rows="3" placeholder="How can I improve this query?" data-i18n-placeholder="assistant.howCanIImproveThis"></textarea><div class="form-actions"><button class="button small danger" id="clear-assistant" type="button" data-i18n="history.clearAction">Clear</button><button class="button primary" id="send-assistant" type="button" data-i18n="query.send">Send</button></div></div>
             <div id="assistant-status" class="form-status" role="status"></div>
           </section>
         </section>
         <section id="view-query" class="view" hidden>
-          <div class="query-workspace-nav" role="tablist" aria-label="SQL workspace sections" data-i18n-aria-label="query.sections">
-            <button class="query-workspace-tab active" data-query-workspace="editor" type="button" role="tab" aria-selected="true" data-i18n="query.sectionEditor">Editor</button>
-            <button class="query-workspace-tab" data-query-workspace="history" type="button" role="tab" aria-selected="false" data-i18n="history.title">History</button>
-            <button class="query-workspace-tab" data-query-workspace="snippets" type="button" role="tab" aria-selected="false" data-i18n="snippets.title">Snippets</button>
-          </div>
           <div class="query-workspace-panel" data-query-workspace-panel="editor">
-          <section class="panel query-panel">
-            <div class="panel-heading"><div><span class="eyebrow" data-i18n="query.eyebrow">QUERY WORKSPACE</span><h2 data-i18n="nav.query">SQL Editor</h2></div><span class="badge" id="query-status" data-i18n="query.ready">Ready</span></div>
-            <div class="query-tabs" id="query-tabs" role="tablist" aria-label="Open SQL queries" data-i18n-aria-label="query.openTabs"></div>
-            <div class="query-toolbar"><label><span data-i18n="common.connection">Connection</span><select id="query-connection"><option value="" data-i18n="common.selectConnected">Select a connected connection</option></select></label><div class="form-actions"><button class="button" id="open-sql-file" type="button" data-i18n="sqlFile.open" title="Ctrl+O">Open…</button><button class="button" id="save-sql-file" type="button" data-i18n="sqlFile.save" title="Ctrl+S">Save</button><button class="button" id="format-sql" type="button" data-i18n="query.format">Format SQL</button><button class="button" id="save-current-snippet" type="button" data-i18n="snippets.saveTitle">Save snippet</button><button class="button" id="review-query-ai" type="button" data-i18n="query.reviewAi">✦ Review with AI</button><button class="button" id="explain-query" type="button" data-i18n="query.explain">Explain (F10)</button><button class="button" id="run-script" type="button" data-i18n="query.runScript">Run script</button><button class="button primary" id="run-query" type="button" data-i18n="query.run">Run query</button><button class="button danger" id="cancel-query" type="button" hidden data-i18n="common.cancel">Cancel</button></div></div>
-            <div class="sql-editor-wrap">
+          <section class="query-panel">
+            <div class="query-toolbar"><button class="button primary" id="run-query" type="button" title="Ctrl+Enter" data-i18n-title="query.hint"><svg class="icon" aria-hidden="true" focusable="false"><use href="#icon-play" /></svg><span data-i18n="query.run">Run</span><kbd>Ctrl ↵</kbd></button><button class="button danger" id="cancel-query" type="button" hidden data-i18n="common.cancel">Cancel</button><button class="button query-connection-button" id="query-connection-button" type="button" aria-haspopup="menu" title="Connection and database this query runs on" data-i18n-title="query.runsOn"><span id="query-connection-name" data-i18n="query.chooseConnection">Choose a connection</span><svg class="icon" aria-hidden="true" focusable="false"><use href="#icon-down" /></svg></button><button class="button quiet" id="explain-query" type="button"><span data-i18n="plan.title">Plan</span><kbd>F10</kbd></button><button class="button quiet" id="run-script" type="button" data-i18n="query.runScript">Run script</button><span class="bar-space"></span><button class="button quiet" id="open-sql-file" type="button" data-i18n="sqlFile.open" title="Ctrl+O">Open…</button><button class="button quiet" id="save-sql-file" type="button" data-i18n="sqlFile.save" title="Ctrl+S">Save</button><details class="action-menu align-end"><summary title="More actions" aria-label="More actions" data-i18n-title="query.moreActions" data-i18n-aria-label="query.moreActions"><svg class="icon" aria-hidden="true" focusable="false"><use href="#icon-more" /></svg></summary><div class="action-menu-list"><button class="menu-action" id="format-sql" type="button" data-i18n="query.format">Format SQL</button><button class="menu-action" id="save-sql-file-as" type="button"><span data-i18n="sqlFile.saveAs">Save as…</span><kbd>Ctrl ⇧ S</kbd></button><button class="menu-action" id="save-current-snippet" type="button" data-i18n="snippets.saveTitle">Save snippet</button><button class="menu-action" id="review-query-ai" type="button" data-i18n="query.reviewAi">✦ Review with AI</button></div></details></div>
+            <span class="screen-connection"><select id="query-connection"><option value="" data-i18n="common.selectConnected">Select a connected connection</option></select></span>
+            <div class="sql-editor-wrap numbered">
+              <pre class="sql-editor-lines" id="sql-editor-lines" aria-hidden="true">1</pre>
               <pre class="sql-editor-highlight" id="sql-editor-highlight" aria-hidden="true"></pre>
-              <textarea id="sql-editor" spellcheck="false" autocomplete="off" placeholder="SELECT current_database(), now();"></textarea>
+              <textarea id="sql-editor" wrap="off" aria-label="SQL Editor" data-i18n-aria-label="nav.query" spellcheck="false" autocomplete="off" placeholder="SELECT current_database(), now();"></textarea>
               <ul class="sql-autocomplete" id="sql-autocomplete" hidden role="listbox" aria-label="SQL suggestions" data-i18n-aria-label="query.suggestions"></ul>
             </div>
-            <div class="query-hint" data-i18n="query.hint">Ctrl+Enter or F8 runs the selection or the marked statement, the one under the cursor. F10 shows a planning-only EXPLAIN; multiple statements use “Run script”. Tab or Enter accepts a highlighted suggestion.</div>
           </section>
-          <section class="panel result-panel">
-            <div class="panel-heading"><div><span class="eyebrow" data-i18n="results.eyebrow">RESULTS</span><h2 data-i18n="results.title">Data grid</h2></div><div class="form-actions"><button class="button small" id="copy-result" type="button" disabled data-i18n="results.copy">Copy</button><button class="button small" id="export-csv" type="button" disabled>CSV</button><button class="button small" id="export-json" type="button" disabled>JSON</button><span class="badge" id="result-summary" data-i18n="results.none">No result</span></div></div>
-            <div id="result-error" class="form-status error"></div>
-            <div class="result-sections" role="tablist" aria-label="Result sections" data-i18n-aria-label="results.sections">
+          <div class="splitter" id="editor-splitter" role="separator" aria-orientation="horizontal" aria-label="Editor height" data-i18n-aria-label="query.editorHeight" aria-valuemin="15" aria-valuemax="80" aria-valuenow="46" tabindex="0"></div>
+          <section class="result-panel">
+            <div class="result-bar"><div class="result-sections" role="tablist" aria-label="Result sections" data-i18n-aria-label="results.sections">
               <button class="result-section-tab" id="result-plan-tab" data-result-section="plan" type="button" role="tab" aria-selected="false" data-i18n="plan.title" hidden>Plan</button>
               <button class="result-section-tab active" data-result-section="data" type="button" role="tab" aria-selected="true" data-i18n="results.data">Data</button>
               <button class="result-section-tab" id="result-notices-tab" data-result-section="notices" type="button" role="tab" aria-selected="false" data-i18n="results.notices">Messages</button>
-            </div>
+            </div><span class="bar-space"></span><span class="result-status" id="query-status" role="status" data-i18n="query.ready">Ready</span><span class="result-status" id="result-summary" data-i18n="results.none">No result</span><button class="button small quiet" id="copy-result" type="button" disabled data-i18n="results.copy">Copy</button><button class="button small quiet" id="export-csv" type="button" disabled>CSV</button><button class="button small quiet" id="export-json" type="button" disabled>JSON</button></div>
+            <div id="result-error" class="form-status error"></div>
             <div id="result-plan" class="result-plan" hidden></div>
             <div id="result-notices" class="result-notices" hidden></div>
             <div id="result-grid" class="result-grid"><div class="empty-state"><strong data-i18n="results.emptyTitle">Run a query to see results</strong><span data-i18n="results.emptyHint">Only the rows in view are rendered — scroll to page through the full result.</span></div></div>
           </section>
           </div>
-          <section class="panel query-workspace-panel" data-query-workspace-panel="history" hidden><div class="panel-heading"><div><span class="eyebrow" data-i18n="history.eyebrow">LAST 50 QUERIES</span><h2 data-i18n="history.title">History</h2></div><button class="button small danger" id="clear-history" type="button" data-i18n="history.clear">Clear history</button></div><div id="history-list" class="history-list"></div></section>
-          <section class="panel query-workspace-panel" data-query-workspace-panel="snippets" hidden><div class="panel-heading"><div><span class="eyebrow" data-i18n="snippets.eyebrow">REUSABLE SQL</span><h2 data-i18n="snippets.title">Snippets</h2></div></div><div id="snippet-list" class="snippet-list"></div></section>
+          <section class="panel query-workspace-panel" data-query-workspace-panel="history" hidden><div class="panel-heading"><div><h2 data-i18n="history.title">History</h2></div><button class="button small danger" id="clear-history" type="button" data-i18n="history.clear">Clear history</button></div><div id="history-list" class="history-list"></div></section>
+          <section class="panel query-workspace-panel" data-query-workspace-panel="snippets" hidden><div class="panel-heading"><div><h2 data-i18n="snippets.title">Snippets</h2></div></div><div id="snippet-list" class="snippet-list"></div></section>
         </section>
         <section id="view-preferences" class="view" hidden>
           <section class="panel preferences-panel">
-            <div class="panel-heading"><div><span class="eyebrow" data-i18n="prefs.application">APPLICATION</span><h2 data-i18n="nav.preferences">Preferences</h2></div><span class="badge" id="preferences-status" data-i18n="prefs.savedLocally">Saved locally</span></div>
+            <div class="panel-heading"><div><h2 data-i18n="nav.preferences">Preferences</h2></div><span class="badge" id="preferences-status" data-i18n="prefs.savedLocally">Saved locally</span></div>
             <div class="preferences-layout">
               <div class="preferences-tabs" role="tablist" aria-label="Preference sections" data-i18n-aria-label="prefs.preferenceSections">
                 <button class="preference-tab active" data-preference-section="appearance" type="button" role="tab" aria-selected="true" data-i18n="prefs.appearance">Appearance</button>
@@ -325,12 +334,12 @@
               </div>
               <div class="preferences-content">
                 <section class="preference-section" data-preference-panel="appearance">
-                  <span class="eyebrow" data-i18n="prefs.theme">THEME</span><h3 data-i18n="prefs.chooseYourWorkspaceTheme">Choose your workspace theme</h3><p data-i18n="prefs.darkIsTheDefaultAnd">Dark is the default and both themes keep the same contrast and database status semantics.</p>
+                  <h3 data-i18n="prefs.chooseYourWorkspaceTheme">Choose your workspace theme</h3><p data-i18n="prefs.darkIsTheDefaultAnd">Dark is the default and both themes keep the same contrast and database status semantics.</p>
                   <div class="theme-options">
                     <button class="theme-option" data-theme-choice="dark" type="button" aria-pressed="true"><span class="theme-preview dark-preview"></span><strong data-i18n="prefs.dark">Dark</strong><small data-i18n="tableEditor.default">Default</small></button>
                     <button class="theme-option" data-theme-choice="light" type="button" aria-pressed="false"><span class="theme-preview light-preview"></span><strong data-i18n="prefs.light">Light</strong><small data-i18n="prefs.highClarity">High clarity</small></button>
                   </div>
-                  <span class="eyebrow preference-subheading" data-i18n="prefs.accentColor2">ACCENT COLOR</span><h3 data-i18n="prefs.color">Color</h3>
+                  <span class="eyebrow preference-subheading" data-i18n="prefs.accentColor2">Accent color</span><h3 data-i18n="prefs.color">Color</h3>
                   <div class="accent-options" role="group" aria-label="Accent color" data-i18n-aria-label="prefs.accentColor">
                     <button class="accent-option coral" data-accent-choice="coral" type="button" aria-label="Coral" data-i18n-aria-label="prefs.coral" aria-pressed="true"></button>
                     <button class="accent-option blue" data-accent-choice="blue" type="button" aria-label="Blue" data-i18n-aria-label="prefs.blue" aria-pressed="false"></button>
@@ -338,11 +347,11 @@
                     <button class="accent-option purple" data-accent-choice="purple" type="button" aria-label="Purple" data-i18n-aria-label="prefs.purple" aria-pressed="false"></button>
                     <button class="accent-option amber" data-accent-choice="amber" type="button" aria-label="Amber" data-i18n-aria-label="prefs.amber" aria-pressed="false"></button>
                   </div>
-                  <span class="eyebrow preference-subheading" data-i18n="prefs.notificationsEyebrow">NOTIFICATIONS</span><h3 data-i18n="prefs.notificationsTitle">Long operations</h3><p data-i18n="prefs.notificationsDescription">When a query, script, plan, backup or restore takes 10 seconds or more and Draco is not focused, the system shows a notification with only the operation, its result and its duration.</p>
+                  <span class="eyebrow preference-subheading" data-i18n="prefs.notificationsEyebrow">Notifications</span><h3 data-i18n="prefs.notificationsTitle">Long operations</h3><p data-i18n="prefs.notificationsDescription">When a query, script, plan, backup or restore takes 10 seconds or more and Draco is not focused, the system shows a notification with only the operation, its result and its duration.</p>
                   <label class="check-row"><input id="notify-long-operations" type="checkbox" checked /> <span data-i18n="prefs.notifyLongOperations">Notify when long operations finish</span></label>
                 </section>
                 <section class="preference-section" data-preference-panel="ai" hidden>
-                  <span class="eyebrow" data-i18n="prefs.aiAssistant2">AI ASSISTANT</span><h3 data-i18n="prefs.providerAndModel">Provider and model</h3><p data-i18n="prefs.chooseTheProviderUsedBy">Choose the provider used by the read-only database advisor. Each provider keeps its own model configuration.</p>
+                  <h3 data-i18n="prefs.providerAndModel">Provider and model</h3><p data-i18n="prefs.chooseTheProviderUsedBy">Choose the provider used by the read-only database advisor. Each provider keeps its own model configuration.</p>
                   <form id="ai-settings-form" class="ai-settings-form">
                     <label><span data-i18n="prefs.provider">Provider</span><select id="ai-provider"><option value="anthropic">Anthropic</option><option value="openai">OpenAI</option><option value="gemini">Gemini</option><option value="openai_compatible" data-i18n="aiSettings.providerCompatible">OpenAI-compatible (experimental)</option></select></label>
                     <label id="ai-base-url-field" class="ai-base-url-field" hidden><span data-i18n="prefs.serverUrl">Server URL</span><input id="ai-base-url" type="url" autocomplete="off" spellcheck="false" placeholder="http://localhost:11434/v1" /><small data-i18n="prefs.serverUrlHint">Ollama, LM Studio, vLLM or a gateway. Use https://; plain http:// is only accepted for localhost.</small></label>
@@ -352,14 +361,14 @@
                     <div class="form-actions ai-settings-actions"><button class="button primary" id="save-ai-settings" type="submit" data-i18n="prefs.saveAiSettings">Save AI settings</button></div>
                   </form>
                   <div class="ai-key-card">
-                    <div><span class="eyebrow" data-i18n="prefs.apiKey">API KEY</span><h3 id="ai-key-title">Anthropic credential</h3><p data-i18n="prefs.theKeyIsWrittenDirectly">The key is written directly to the system Secret Service and is never returned to this interface.</p><p id="ai-key-optional" data-i18n="prefs.compatibleKeyOptional" hidden>Optional: local servers such as Ollama or LM Studio usually need no key.</p></div>
+                    <div><h3 id="ai-key-title">Anthropic credential</h3><p data-i18n="prefs.theKeyIsWrittenDirectly">The key is written directly to the system Secret Service and is never returned to this interface.</p><p id="ai-key-optional" data-i18n="prefs.compatibleKeyOptional" hidden>Optional: local servers such as Ollama or LM Studio usually need no key.</p></div>
                     <label><span data-i18n="prefs.newApiKey">New API key</span><input id="ai-api-key" type="password" autocomplete="new-password" spellcheck="false" placeholder="Paste a new key" data-i18n-placeholder="prefs.pasteANewKey" /></label>
                     <div class="form-actions"><button class="button primary" id="save-ai-key" type="button" data-i18n="prefs.saveKey">Save key</button><button class="button danger" id="clear-ai-key" type="button" data-i18n="aiSettings.removeKey">Remove key</button></div>
                   </div>
                   <div id="ai-settings-status" class="form-status" role="status"></div>
                 </section>
                 <section class="preference-section" data-preference-panel="github" hidden>
-                  <span class="eyebrow" data-i18n="prefs.sourceControl">SOURCE CONTROL</span><h3 data-i18n="prefs.githubCredential">GitHub credential</h3><p data-i18n="prefs.saveOnlyYourGithubCredential">Save only your GitHub credential here. Repositories, branches, diffs, commits and pull requests are selected in Programming.</p>
+                  <h3 data-i18n="prefs.githubCredential">GitHub credential</h3><p data-i18n="prefs.saveOnlyYourGithubCredential">Save only your GitHub credential here. Repositories, branches, diffs, commits and pull requests are selected in Programming.</p>
                   <form id="github-settings-form" class="github-settings-form">
                     <div class="form-grid github-repository-legacy" hidden>
                       <label><span data-i18n="prefs.ownerOrOrganization">Owner or organization</span><input id="github-owner" autocomplete="off" spellcheck="false" placeholder="acme" /></label>
@@ -368,22 +377,22 @@
                       <label><span data-i18n="prefs.defaultBaseBranch">Default base branch</span><input id="github-default-branch" autocomplete="off" spellcheck="false" placeholder="main" /></label>
                     </div>
                     <label><span data-i18n="prefs.personalAccessToken">Personal access token</span><input id="github-token" type="password" autocomplete="new-password" spellcheck="false" placeholder="Fine-grained token with repository access" data-i18n-placeholder="prefs.fineGrainedTokenWithRepository" /></label>
-                    <label><span data-i18n="prefs.scriptsFolderOptional">Scripts folder (optional)</span><span class="file-picker-row"><input id="programming-workspace-preference" placeholder="No folder selected" data-i18n-placeholder="prefs.noFolderSelected" readonly /><button class="button small" id="choose-programming-workspace-preference" type="button"><span class="button-icon" aria-hidden="true">⌂</span><span data-i18n="prefs.choose">Choose…</span></button><button class="button small danger" id="clear-programming-workspace-preference" type="button"><span class="button-icon" aria-hidden="true">×</span><span data-i18n="history.clearAction">Clear</span></button></span></label>
-                    <div class="form-actions"><button class="button primary" id="github-connect" type="submit"><span class="button-icon" aria-hidden="true">↗</span><span data-i18n="prefs.saveCredential">Save credential</span></button><button class="button danger" id="github-disconnect" type="button"><span class="button-icon" aria-hidden="true">×</span><span data-i18n="connections.disconnect">Disconnect</span></button></div>
+                    <label><span data-i18n="prefs.scriptsFolderOptional">Scripts folder (optional)</span><span class="file-picker-row"><input id="programming-workspace-preference" placeholder="No folder selected" data-i18n-placeholder="prefs.noFolderSelected" readonly /><button class="button small" id="choose-programming-workspace-preference" type="button"><span data-i18n="prefs.choose">Choose…</span></button><button class="button small danger" id="clear-programming-workspace-preference" type="button"><span data-i18n="history.clearAction">Clear</span></button></span></label>
+                    <div class="form-actions"><button class="button primary" id="github-connect" type="submit"><span data-i18n="prefs.saveCredential">Save credential</span></button><button class="button danger" id="github-disconnect" type="button"><span data-i18n="connections.disconnect">Disconnect</span></button></div>
                   </form>
                   <div id="github-settings-status" class="form-status" role="status"></div>
                   <p class="preference-note" data-i18n="prefs.recommendedTokenPermissionsContentsRead">Recommended token permissions: Contents read/write and Pull requests read/write for the selected repository.</p>
                 </section>
                 <section class="preference-section" data-preference-panel="updates" hidden>
-                  <span class="eyebrow" data-i18n="prefs.releases">RELEASES</span><h3 data-i18n="prefs.applicationUpdates">Application updates</h3><p data-i18n="prefs.dracoChecksTheLatestPublished">Draco checks the latest published release in the official GitHub repository. Updates are never installed automatically.</p>
+                  <h3 data-i18n="prefs.applicationUpdates">Application updates</h3><p data-i18n="prefs.dracoChecksTheLatestPublished">Draco checks the latest published release in the official GitHub repository. Updates are never installed automatically.</p>
                   <p class="form-status" id="updates-managed" hidden data-i18n="prefs.updatesManaged">Updates for this installation come from your software center.</p>
                   <label class="check-row preference-check" id="check-updates-startup-row"><input id="check-updates-startup" type="checkbox" checked /> <span data-i18n="prefs.checkForUpdatesWhenDraco">Check for updates when Draco starts</span></label>
                   <div class="update-card" id="update-card"><div><strong id="update-title" data-i18n="prefs.dracoIsReadyToCheck">Draco is ready to check</strong><small id="update-detail">Current version: 2.3.1</small></div><div class="form-actions"><button class="button small" id="copy-release-link" type="button" hidden data-i18n="prefs.copyReleaseLink">Copy release link</button><button class="button primary" id="check-updates" type="button" data-i18n="palette.checkNow">Check now</button></div></div>
                 </section>
                 <section class="preference-section" data-preference-panel="about" hidden>
                   <div class="about-grid">
-                    <div class="about-copy"><span class="brand-mark about-mark">D</span><span class="eyebrow" data-i18n="app.eyebrow">POSTGRESQL WORKBENCH</span><h3>Draco <span id="about-version">2.3.1</span></h3><p data-i18n="palette.aNativeOpenSourceWorkspace">A native, open-source workspace for PostgreSQL administration and query development.</p><dl><div><dt data-i18n="palette.license">License</dt><dd>GPL-3.0-or-later</dd></div><div><dt data-i18n="palette.repository">Repository</dt><dd>github.com/britors/Draco</dd></div></dl></div>
-                    <div class="donation-card"><span class="eyebrow" data-i18n="palette.supportDraco">SUPPORT DRACO</span><h3 data-i18n="palette.donateWithPix">Donate with Pix</h3><p data-i18n="palette.scanTheQrCodeOr">Scan the QR code or copy the key. Choose any amount and confirm the recipient in your bank app.</p><img class="pix-qr" src="./pix-donation.svg" alt="QR Code for a Pix donation" width="280" height="280" /><div class="form-actions donation-actions"><button class="button small" id="copy-pix-key" type="button" data-i18n="programmingRun.copyKey">Copy key</button><button class="button primary" id="copy-pix-code" type="button" data-i18n="programmingRun.copyPixCode">Copy Pix code</button></div><small id="pix-status" role="status"></small></div>
+                    <div class="about-copy"><span class="brand-mark about-mark">D</span><h3>Draco <span id="about-version">2.3.1</span></h3><p data-i18n="palette.aNativeOpenSourceWorkspace">A native, open-source workspace for PostgreSQL administration and query development.</p><dl><div><dt data-i18n="palette.license">License</dt><dd>GPL-3.0-or-later</dd></div><div><dt data-i18n="palette.repository">Repository</dt><dd>github.com/britors/Draco</dd></div></dl></div>
+                    <div class="donation-card"><h3 data-i18n="palette.donateWithPix">Donate with Pix</h3><p data-i18n="palette.scanTheQrCodeOr">Scan the QR code or copy the key. Choose any amount and confirm the recipient in your bank app.</p><img class="pix-qr" src="./pix-donation.svg" alt="QR Code for a Pix donation" width="280" height="280" /><div class="form-actions donation-actions"><button class="button small" id="copy-pix-key" type="button" data-i18n="programmingRun.copyKey">Copy key</button><button class="button primary" id="copy-pix-code" type="button" data-i18n="programmingRun.copyPixCode">Copy Pix code</button></div><small id="pix-status" role="status"></small></div>
                   </div>
                 </section>
               </div>
@@ -392,11 +401,16 @@
         </section>
         </div>
       </main>
+      </div>
+      <footer class="statusbar">
+        <span class="status-health" id="status-health"><span class="status-dot"></span><span id="health-label" data-i18n="health.starting">Starting backend…</span></span>
+        <span id="status-connection"></span><span id="status-write-mode"></span><span class="bar-space"></span><span id="explorer-status" role="status"></span>
+      </footer>
     </div>
     <section id="command-palette" class="command-palette" hidden role="dialog" aria-modal="true" aria-labelledby="command-palette-title">
       <div class="command-backdrop" data-close-command-palette></div>
       <div class="command-dialog">
-        <div class="command-heading"><div><span class="eyebrow" data-i18n="programmingRun.quickNavigation">QUICK NAVIGATION</span><h2 id="command-palette-title" data-i18n="programmingRun.commandPalette">Command palette</h2></div><button class="button small" type="button" data-close-command-palette aria-label="Close command palette" data-i18n-aria-label="palette.closeCommandPalette">Esc</button></div>
+        <div class="command-heading"><div><h2 id="command-palette-title" data-i18n="programmingRun.commandPalette">Command palette</h2></div><button class="button small" type="button" data-close-command-palette aria-label="Close command palette" data-i18n-aria-label="palette.closeCommandPalette">Esc</button></div>
         <label class="sr-only" for="command-search" data-i18n="dialog.filterCommands">Filter commands</label>
         <input id="command-search" class="command-search" type="search" placeholder="Search views or database objects…" data-i18n-placeholder="palette.searchViewsOrDatabaseObjects" autocomplete="off" />
         <div id="command-list" class="command-list"></div>
@@ -405,7 +419,7 @@
     <section id="connection-import-dialog" class="app-dialog" hidden role="dialog" aria-modal="true" aria-labelledby="connection-import-title">
       <div class="app-dialog-backdrop" data-close-connection-import></div>
       <div class="app-dialog-panel connection-import-panel">
-        <div class="app-dialog-heading"><div><span class="eyebrow" data-i18n="connectionImport.eyebrow">IMPORT CONNECTIONS</span><h2 id="connection-import-title" data-i18n="connectionImport.title">Import from libpq files</h2></div><button class="button small" type="button" data-close-connection-import aria-label="Close" data-i18n-aria-label="window.close">Esc</button></div>
+        <div class="app-dialog-heading"><div><h2 id="connection-import-title" data-i18n="connectionImport.title">Import from libpq files</h2></div><button class="button small" type="button" data-close-connection-import aria-label="Close" data-i18n-aria-label="window.close">Esc</button></div>
         <p class="connection-import-description" data-i18n="connectionImport.description">Reads ~/.pg_service.conf and ~/.pgpass (or PGSERVICEFILE and PGPASSFILE). Each selected connection is tested before it is saved; passwords go only to the system credential store.</p>
         <div class="form-actions connection-import-sources"><button class="button small" id="connection-import-reload" type="button" data-i18n="connectionImport.reload">Read standard files</button><button class="button small" id="connection-import-choose-service" type="button" data-i18n="connectionImport.chooseService">Choose service file…</button><button class="button small" id="connection-import-choose-pgpass" type="button" data-i18n="connectionImport.choosePgpass">Choose password file…</button></div>
         <div id="connection-import-list" class="connection-import-list" role="group" aria-labelledby="connection-import-title"></div>
@@ -416,7 +430,7 @@
     <section id="table-import-dialog" class="app-dialog" hidden role="dialog" aria-modal="true" aria-labelledby="table-import-title">
       <div class="app-dialog-backdrop" data-close-table-import></div>
       <div class="app-dialog-panel table-import-panel">
-        <div class="app-dialog-heading"><div><span class="eyebrow" data-i18n="tableImport.eyebrow">IMPORT DATA</span><h2 id="table-import-title" data-i18n="tableImport.title">Import CSV or JSON</h2></div><button class="button small" type="button" data-close-table-import aria-label="Close" data-i18n-aria-label="window.close">Esc</button></div>
+        <div class="app-dialog-heading"><div><h2 id="table-import-title" data-i18n="tableImport.title">Import CSV or JSON</h2></div><button class="button small" type="button" data-close-table-import aria-label="Close" data-i18n-aria-label="window.close">Esc</button></div>
         <p class="table-import-description"><span data-i18n="tableImport.into">Into</span> <code id="table-import-target"></code>. <span data-i18n="tableImport.description">All rows are copied in one transaction: if any row fails, nothing is imported.</span></p>
         <div class="table-import-options">
           <label class="table-import-file"><span data-i18n="tableImport.file">File</span><span class="table-import-file-row"><input id="table-import-file" readonly /><button class="button small" id="table-import-choose" type="button" data-i18n="tableImport.choose">Choose…</button></span></label>
@@ -436,7 +450,7 @@
     <section id="programming-run-dialog" class="app-dialog" hidden role="dialog" aria-modal="true" aria-labelledby="programming-run-title">
       <div class="app-dialog-backdrop" data-close-programming-run></div>
       <div class="app-dialog-panel programming-run-panel">
-        <div class="app-dialog-heading"><div><span class="eyebrow" data-i18n="dialog.executeDatabaseCode">EXECUTE DATABASE CODE</span><h2 id="programming-run-title" data-i18n="dialog.runRoutine">Run routine</h2></div><button class="button small" type="button" data-close-programming-run aria-label="Close" data-i18n-aria-label="window.close">Esc</button></div>
+        <div class="app-dialog-heading"><div><h2 id="programming-run-title" data-i18n="dialog.runRoutine">Run routine</h2></div><button class="button small" type="button" data-close-programming-run aria-label="Close" data-i18n-aria-label="window.close">Esc</button></div>
         <p class="programming-run-description" data-i18n="aiReview.fillInTheInputParameters">Fill in the input parameters. Values are sent as bound literals and are never interpolated into the routine definition.</p>
         <div id="programming-run-params" class="programming-run-params"></div>
         <div id="programming-run-status" class="form-status" role="status"></div>
@@ -455,7 +469,7 @@
     <section id="ai-review-dialog" class="ai-review-dialog" hidden role="dialog" aria-modal="true" aria-labelledby="ai-review-title" aria-describedby="ai-review-description">
       <div class="ai-review-backdrop" data-close-ai-review></div>
       <div class="ai-review-panel">
-        <div class="ai-review-heading"><div><span class="eyebrow" data-i18n="aiReview.readOnlyAdvisor">READ-ONLY ADVISOR</span><h2 id="ai-review-title" data-i18n="assistant.reviewQueryWithAi">Review query with AI</h2></div><button class="button small" type="button" data-close-ai-review aria-label="Close AI review" data-i18n-aria-label="aiReview.closeAiReview">Esc</button></div>
+        <div class="ai-review-heading"><div><h2 id="ai-review-title" data-i18n="assistant.reviewQueryWithAi">Review query with AI</h2></div><button class="button small" type="button" data-close-ai-review aria-label="Close AI review" data-i18n-aria-label="aiReview.closeAiReview">Esc</button></div>
         <p id="ai-review-description" data-i18n="aiReview.chooseTheFocusOfThe">Choose the focus of the review. The selected SQL is sent to your configured AI provider; database inspection tools remain read-only.</p>
         <div class="ai-review-focus" role="group" aria-label="Review focus" data-i18n-aria-label="aiReview.reviewFocus">
           <button class="ai-review-focus-button active" data-ai-review-focus="general" type="button" aria-pressed="true" data-i18n="aiReview.general">General</button>
@@ -463,7 +477,7 @@
           <button class="ai-review-focus-button" data-ai-review-focus="security" type="button" aria-pressed="false" data-i18n="aiReview.security">Security</button>
           <button class="ai-review-focus-button" data-ai-review-focus="readability" type="button" aria-pressed="false" data-i18n="aiReview.readability">Readability</button>
         </div>
-        <div class="ai-review-query"><span class="eyebrow" data-i18n="aiReview.queryToReview">QUERY TO REVIEW</span><pre id="ai-review-query-preview"></pre></div>
+        <div class="ai-review-query"><span class="eyebrow" data-i18n="aiReview.queryToReview">Query to review</span><pre id="ai-review-query-preview"></pre></div>
         <label class="ai-review-note"><span data-i18n="aiReview.additionalContextOptional">Additional context (optional)</span><textarea id="ai-review-note" rows="3" placeholder="For example: this runs for every request and must preserve tenant isolation." data-i18n-placeholder="aiReview.forExampleThisRunsFor"></textarea></label>
         <div class="ai-review-actions"><button class="button" id="cancel-ai-review" type="button" data-i18n="connectionForm.cancel">Cancel</button><button class="button primary" id="submit-ai-review" type="button" data-i18n="aiReview.review">Review</button></div>
       </div>

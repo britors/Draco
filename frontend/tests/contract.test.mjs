@@ -70,7 +70,7 @@ test('shell contains every registered application view', () => {
 });
 
 test('frontend invokes only the typed local application bridge', () => {
-  for (const command of ['health', 'preferences', 'save_preferences', 'check_for_updates', 'list_connections', 'list_schema_objects', 'next_sequence_value', 'set_sequence_value', 'create_schema', 'create_table', 'preview_alter_table', 'alter_table', 'create_sequence', 'save_view_definition', 'save_sequence_definition', 'index_definition', 'save_index_definition', 'create_trigger', 'function_definitions', 'validate_function_definition', 'save_function_definition', 'save_trigger_definition', 'completion_data', 'global_search', 'execute_query', 'execute_explain', 'rename_snippet', 'dashboard', 'browse_table_data', 'update_table_cell', 'insert_table_row', 'delete_table_row', 'cancel_activity', 'list_cron_jobs', 'create_cron_job', 'update_cron_job', 'cron_job_runs', 'set_cron_job_active', 'delete_cron_job', 'list_extensions', 'install_extension', 'drop_extension', 'query_stats', 'reset_query_stats', 'run_table_maintenance', 'list_roles', 'create_role', 'update_role', 'delete_role', 'choose_backup_output', 'choose_restore_input', 'run_backup', 'assistant_settings', 'save_assistant_settings', 'assistant_models', 'save_assistant_key', 'clear_assistant_key', 'assistant_send', 'parse_connection_url', 'preview_connection_imports', 'choose_connection_import_file', 'import_connections', 'discard_connection_import', 'replication_status', 'operation_finished', 'choose_table_import_file', 'preview_table_import', 'run_table_import', 'schema_diff']) {
+  for (const command of ['health', 'dashboard_activity', 'preferences', 'save_preferences', 'check_for_updates', 'list_connections', 'list_schema_objects', 'next_sequence_value', 'set_sequence_value', 'create_schema', 'create_table', 'preview_alter_table', 'alter_table', 'create_sequence', 'save_view_definition', 'save_sequence_definition', 'index_definition', 'save_index_definition', 'create_trigger', 'function_definitions', 'validate_function_definition', 'save_function_definition', 'save_trigger_definition', 'completion_data', 'global_search', 'execute_query', 'execute_explain', 'rename_snippet', 'dashboard', 'browse_table_data', 'update_table_cell', 'insert_table_row', 'delete_table_row', 'cancel_activity', 'list_cron_jobs', 'create_cron_job', 'update_cron_job', 'cron_job_runs', 'set_cron_job_active', 'delete_cron_job', 'list_extensions', 'install_extension', 'drop_extension', 'query_stats', 'reset_query_stats', 'run_table_maintenance', 'list_roles', 'create_role', 'update_role', 'delete_role', 'choose_backup_output', 'choose_restore_input', 'run_backup', 'assistant_settings', 'save_assistant_settings', 'assistant_models', 'save_assistant_key', 'clear_assistant_key', 'assistant_send', 'parse_connection_url', 'preview_connection_imports', 'choose_connection_import_file', 'import_connections', 'discard_connection_import', 'replication_status', 'operation_finished', 'choose_table_import_file', 'preview_table_import', 'run_table_import', 'schema_diff']) {
     assert.match(app, new RegExp(`['"]${command}['"]`));
   }
   assert.doesNotMatch(app, /localStorage|sessionStorage|fetch\(|XMLHttpRequest|dangerouslySetInnerHTML/);
@@ -172,7 +172,8 @@ test('GitHub source control is configured in Preferences and available in the Pr
 
 test('table detail browses safely and edits rows only through complete primary keys', () => {
   // The detail sits beside the tree, so there is no separate view to come back from.
-  assert.match(index, /id="explorer-tree" class="tree-pane"><\/div><div id="explorer-detail"/);
+  assert.match(index, /<aside class="object-pane"[\s\S]*id="explorer-tree" class="tree-pane"[\s\S]*<main/, 'the object tree stays beside every screen');
+  assert.match(index, /id="view-explorer"[^>]*>\s*<div id="explorer-detail"/);
   assert.doesNotMatch(index, /view-table-detail/);
   assert.match(app, /request !== explorerDetailRequest/);
   assert.match(app, /pane\.scrollTop = scrollTop/);
@@ -196,13 +197,9 @@ test('the topbar stays fixed and only the workspace content scrolls, not the who
   assert.match(index, /<div class="workspace-content">/);
   assert.match(style, /body \{[^}]*height:\s*100vh;[^}]*overflow:\s*hidden/);
   assert.match(style, /\.app-shell \{[^}]*height:\s*100vh;[^}]*overflow:\s*hidden/);
-  assert.match(style, /\.workspace \{[^}]*height:\s*100vh;[^}]*display:\s*flex;\s*flex-direction:\s*column;\s*overflow:\s*hidden/);
+  assert.match(style, /\.workspace \{[^}]*display:\s*flex;[^}]*flex-direction:\s*column;[^}]*overflow:\s*hidden/);
   assert.match(style, /\.topbar \{[^}]*flex:\s*0 0 auto/);
   assert.match(style, /\.workspace-content \{[^}]*flex:\s*1 1 auto;[^}]*overflow-y:\s*auto/);
-  assert.match(style, /\.workspace-content \{[^}]*padding:\s*0 12px 72px 0/, 'a right-hand gutter keeps panel content from touching the scrollbar');
-  const mobileBlock = style.match(/@media \(max-width: 860px\) \{[\s\S]*?\n\}/)[0];
-  assert.match(mobileBlock, /body \{ height: auto; overflow: visible; \}/, 'below 860px the layout falls back to a single stacked page scroll');
-  assert.match(mobileBlock, /\.workspace-content \{ padding-bottom: 0; overflow: visible; \}/);
 });
 
 test('query tabs can be renamed and closed, and always leave at least one tab open', () => {
@@ -291,7 +288,7 @@ test('SQL editor overlays local syntax highlighting without introducing untruste
       if (property === 'color' || property === 'background') assert.equal(value, 'transparent', `${rule[1].trim()} covers the highlight overlay`);
     }
   }
-  assert.match(style, /html\[data-theme="light"\] \.sql-editor-highlight \.sql-tok-keyword/);
+  assert.match(style, /html\[data-theme="light"\] \{[^}]*--sql-keyword:/);
 });
 
 test('the result grid renders only the rows in view instead of the whole dataset at once', () => {
@@ -326,13 +323,8 @@ test('SQL editor offers schema-aware autocomplete with keyboard and pointer sele
 });
 
 test('dark visual system is local and has explicit loading/error/empty surfaces', () => {
-  assert.match(style, /background:\s*radial-gradient/);
   for (const token of ['--color-canvas', '--color-surface', '--color-action', '--focus-ring']) assert.match(style, new RegExp(token));
   assert.match(style, /:focus-visible/);
-  assert.match(style, /@media \(max-width: 860px\)/);
-  assert.match(style, /@media \(max-width: 720px\)/);
-  assert.match(style, /\.connection-card \{ grid-template-columns: 1fr; \}/);
-  assert.match(style, /\.query-toolbar label \{ min-width: 0; \}/);
   assert.match(style, /\.button:disabled/);
   assert.match(style, /html\[data-theme="light"\]/);
   assert.match(app, /function applyAppearance/);
@@ -345,7 +337,7 @@ test('dark visual system is local and has explicit loading/error/empty surfaces'
   assert.match(en['dashboard.loadingDashboard'], /Loading dashboard/);
   assert.match(app, /openCommandPalette/);
   assert.match(app, /function bindSidebarToggle/);
-  assert.match(app, /sidebar\.classList\.toggle\('collapsed'\)/);
+  assert.match(app, /byId\('object-pane'\)\.classList\.toggle\('collapsed', !visible\)/);
   assert.match(app, /favorite: byId\('favorite'\)\.checked/);
   assert.match(app, /sort\(\(left, right\) => Number\(right\.favorite\) - Number\(left\.favorite\)\)/);
   assert.match(app, /function filterExplorerTree/);
@@ -407,14 +399,6 @@ test('dark visual system is local and has explicit loading/error/empty surfaces'
   assert.match(app, /erd-relations-panel/);
   assert.match(style, /\.erd-canvas/);
   assert.match(style, /\.tree-item\[hidden\], \.tree-group\[hidden\] \{ display: none; \}/);
-  assert.match(style, /\.sidebar\.collapsed/);
-  assert.match(style, /\.sidebar-toggle \{ position: fixed; top: 28px; left: 233px; z-index: 20;/);
-  assert.match(style, /\.sidebar\.collapsed \.sidebar-toggle \{ left: 61px; \}/);
-  assert.match(style, /\.sidebar \{ position: relative;/);
-  assert.match(style, /\.sidebar\.collapsed \.nav-item::after/);
-  assert.match(style, /\.workspace \{ width: auto; max-width: none; flex: 1 1 auto;/);
-  assert.match(style, /\.button\.connect-action/);
-  assert.match(style, /\.button\.disconnect-action/);
   for (const command of ['startDragging', 'minimize', 'toggleMaximize']) assert.match(app, new RegExp(command));
   assert.match(app, /currentQueryOperationId/);
   assert.match(app, /operationId: state\.currentQueryOperationId/);
@@ -537,4 +521,16 @@ test('every dialog closes its tags, so none ends up inside another hidden one', 
 test('Ctrl+Shift+S only chooses where to save the SQL file', () => {
   assert.doesNotMatch(app, /void saveCurrentSnippet\(\)/, 'the snippet is saved by its button, never by a shortcut');
   assert.match(app, /void saveSqlFile\(event\.shiftKey\)/);
+});
+
+test('each color is a theme token and the top bar names the connection on screen', () => {
+  const rules = style.slice(style.indexOf('body { margin: 0;'));
+  const literals = [...rules.matchAll(/(?:^|[;{\s])(?:color|background|border(?:-[a-z]+)*):[^;}]*#[0-9a-f]{3,8}[^;}]*/g)].map((match) => match[0].trim());
+  const allowed = /#fff(?:fff|2ed)?\b|#b3142f|#9b5047|#a95249|#c15b50|linear-gradient|#(?:507bd8|3f9f72|8a62d1|c48932)/;
+  assert.deepEqual(literals.filter((literal) => !allowed.test(literal)), []);
+  for (const accent of ['blue', 'green', 'purple', 'amber']) assert.match(style, new RegExp(`html\\[data-theme="light"\\]\\[data-accent="${accent}"\\]`));
+  assert.match(app, /const select = SCREEN_CONNECTIONS\[state\.view\];\n  if \(select\) return byId\(select\)\.value;/);
+  assert.match(app, /view === 'query' && \(byId\(selectId\)\.disabled \|\| \(byId\(selectId\)\.value && byId\('sql-editor'\)\.value\.trim\(\)\)\)\) return;/, 'a tab with SQL typed never changes its connection by itself');
+  assert.match(index, /id="query-connection-button"/, 'the SQL toolbar shows where the query runs');
+  assert.match(style, /body\[data-environment="production"\]::before/);
 });

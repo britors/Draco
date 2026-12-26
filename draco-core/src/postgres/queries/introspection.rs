@@ -440,7 +440,8 @@ pub async fn get_indexes(
              JOIN pg_class i ON i.oid = ix.indexrelid \
              JOIN pg_class t ON t.oid = ix.indrelid \
              JOIN pg_namespace n ON n.oid = t.relnamespace \
-             LEFT JOIN pg_constraint con ON con.conindid = ix.indexrelid \
+             LEFT JOIN pg_constraint con ON con.conindid = ix.indexrelid AND con.conrelid = ix.indrelid \
+                  AND con.contype IN ('p', 'u', 'x') \
              WHERE n.nspname = $1 AND t.relname = $2 \
              ORDER BY ix.indisprimary DESC, ix.indisunique DESC, i.relname",
             &[&schema, &table],

@@ -69,15 +69,7 @@ test('installed app connects, browses the schema, runs queries and inspects a ta
   });
 
   await t.test('loads schemas in the Explorer', async () => {
-    await session.click('[data-view="explorer"]');
-    await session.waitFor('the Explorer connection', `
-      const [label] = arguments;
-      const item = [...document.querySelectorAll('#explorer-tree button')]
-        .find((button) => button.textContent.includes(label));
-      if (!item) return false;
-      item.click();
-      return true;
-    `, CONNECTION_LABEL);
+    // Connecting opens the database in the tree, which stays beside every screen.
     const schemas = await session.waitFor('the schema tree', `
       const tree = document.getElementById('explorer-tree');
       const text = tree?.textContent || '';
@@ -135,7 +127,6 @@ test('installed app connects, browses the schema, runs queries and inspects a ta
   });
 
   await t.test('opens the table detail from the Explorer', async () => {
-    await session.click('[data-view="explorer"]');
     // Refreshing the current database reloads the schema list, which now includes the fixture.
     await session.waitFor('the database menu', `
       const row = document.querySelector('#explorer-tree .explorer-database .tree-item[aria-current="true"]')?.parentElement;

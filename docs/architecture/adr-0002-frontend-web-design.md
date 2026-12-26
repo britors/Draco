@@ -35,21 +35,27 @@ definido acima — ainda não foi cruzado.
 ## Layout aprovado
 
 ```text
-shell
-├── sidebar fixa/responsiva: marca, navegação e saúde do backend
-└── workspace
-    ├── topbar: breadcrumb/título, contagem e command palette
-    └── view
-        ├── abas de query quando aplicável
-        └── painéis de conteúdo, resultado ou estado
+app shell
+├── topbar: conexão do que está na tela, busca (Ctrl+K), tema e controles da janela
+├── trilho de ícones: áreas do produto e botão que mostra ou oculta os objetos
+├── painel de objetos: filtro, criação e árvore, ao lado de todas as telas
+├── workspace
+│   ├── faixa de documentos: consultas SQL e tabelas abertas
+│   └── view: editor sobre o resultado (divisória ajustável), tabela ou tela da área
+└── barra de status: saúde do backend, servidor e modo de escrita
 ```
 
-O tema escuro é o padrão e continua sendo o que abre no primeiro uso. O fundo usa `#08090d`,
-superfícies em camadas `#12141c`/`#1c202b`, ação coral `#d96558` e destaque `#ffb09a`. Um tema
+A barra superior mostra sempre a conexão do que está na tela, não a seleção da árvore. Cada aba
+SQL guarda a própria conexão; selecionar outro banco na árvore nunca muda onde uma aba executa.
+Em produção, uma faixa vermelha cruza o topo da janela.
+
+O tema escuro é o padrão e continua sendo o que abre no primeiro uso. As cores ficam só nos
+blocos de tokens de `styles.css`, um por tema e um par por cor de destaque. Um tema
 claro (`html[data-theme="light"]`) e cinco cores de destaque selecionáveis (coral, azul, verde,
 roxo, âmbar) foram adicionados na tela de Preferências e persistidos em `AppSettings`; a paleta
 clara reusa os mesmos tokens semânticos (`--color-canvas`, `--color-surface`, …), então nenhum
-componente precisou de uma segunda implementação.
+componente precisou de uma segunda implementação. As fontes Inter e JetBrains Mono (SIL OFL)
+acompanham o aplicativo em `frontend/dist/fonts`, porque a CSP não permite rede.
 
 ## Componentes do contrato visual
 

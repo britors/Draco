@@ -1397,6 +1397,11 @@ impl Application {
         })
     }
 
+    pub async fn dashboard_activity(&self, id: &str) -> Result<queries::DashboardActivity> {
+        let (driver, _) = self.connected_driver(id).await?;
+        Ok(queries::get_dashboard_activity(&driver).await?)
+    }
+
     pub async fn table_detail(
         &self,
         id: &str,
