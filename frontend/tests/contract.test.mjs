@@ -524,3 +524,19 @@ test('schema diff only opens its script in the SQL editor', () => {
   assert.match(app, /import \{ alignLines, diffSummary \} from '\.\/schema-diff-view\.js'/);
   for (const control of ['diff-source-connection', 'diff-source-schema', 'diff-target-connection', 'diff-target-schema', 'run-schema-diff', 'open-schema-diff']) assert.match(index, new RegExp(`id="${control}"`));
 });
+
+test('every dialog closes its tags, so none ends up inside another hidden one', () => {
+  const open = [];
+  const parents = new Map();
+  for (const [, closing, tag, attributes] of index.matchAll(/<(\/?)(section|div|main|body)\b([^>]*)>/g)) {
+    if (closing) {
+      assert.equal(open.pop()?.tag, tag, `unbalanced </${tag}>`);
+      continue;
+    }
+    if (attributes.includes('role="dialog"')) parents.set(attributes.match(/id="([^"]+)"/)[1], open.at(-1)?.tag);
+    open.push({ tag });
+  }
+  assert.deepEqual(open, []);
+  assert.ok(parents.size >= 6);
+  for (const [id, parent] of parents) assert.equal(parent, 'body', `${id} must be a direct child of <body>`);
+});
