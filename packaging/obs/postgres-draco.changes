@@ -1,4 +1,11 @@
 -------------------------------------------------------------------
+Sat Dec 26 15:00:00 UTC 2026 - rodrigo@dracodb.com.br
+
+- Versão 2.3.1: corrige diálogos que não abriam desde a 2.2.0 (confirmações,
+  inclusive de exclusão e de escrita em produção, importação de tabela,
+  execução de rotinas e revisão por IA).
+
+-------------------------------------------------------------------
 Wed Oct 07 20:00:00 UTC 2026 - rodrigo@dracodb.com.br
 
 - Versão 2.3.0: provedor de IA compatível com OpenAI (experimental), com URL
