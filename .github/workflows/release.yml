@@ -107,6 +107,10 @@ jobs:
           - version: '24.04'
           - version: '26.04'
     timeout-minutes: 60
+    # Container steps run in `sh`, which is dash on Ubuntu; the scripts below need bash.
+    defaults:
+      run:
+        shell: bash
     steps:
       - name: Install Tauri and Debian packaging dependencies
         env:

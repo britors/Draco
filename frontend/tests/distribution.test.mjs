@@ -81,6 +81,7 @@ test('tag releases publish native Windows, Debian, Fedora and openSUSE packages'
   }
   assert.equal((releaseWorkflow.match(/bash scripts\/package-release-rpm\.sh/g) ?? []).length, 2);
   assert.match(releaseWorkflow, /bash scripts\/normalize-tauri-deb\.sh/);
+  assert.match(releaseWorkflow, /container: ubuntu:[\s\S]*?shell: bash\n    steps:/, 'dash, the default shell in Ubuntu containers, cannot run these steps');
   assert.doesNotMatch(releaseWorkflow, /applications\/Draco\.desktop/);
   assert.match(releaseWorkflow, /gh release upload/);
   assert.match(releaseWorkflow, /SHA256SUMS/);
