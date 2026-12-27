@@ -71,7 +71,8 @@ pub const MAX_RESULT_ROWS: usize = 10_000;
 const MAX_CONNECTIONS: usize = 5;
 
 /// Pool size of each other database opened from a connection.
-const MAX_DATABASE_CONNECTIONS: usize = 2;
+/// One may hold an open result while another counts its rows, which leaves one for the rest.
+const MAX_DATABASE_CONNECTIONS: usize = 3;
 
 /// How long an operation waits for one of the pool's connections before giving up.
 const POOL_WAIT_TIMEOUT: Duration = Duration::from_secs(15);
@@ -166,7 +167,7 @@ async fn close_open_transaction(client: Object, sql: &str) -> bool {
     open
 }
 
-async fn text_query(
+pub(crate) async fn text_query(
     client: &tokio_postgres::Client,
     sql: &str,
 ) -> std::result::Result<TextQueryResult, tokio_postgres::Error> {
@@ -252,6 +253,14 @@ pub(crate) struct ExternalTarget {
 }
 
 impl PostgresDriver {
+    pub(crate) async fn client(&self) -> Result<Object> {
+        Ok(self.pool.get().await?)
+    }
+
+    pub(crate) fn notices(&self) -> &Notices {
+        &self.notices
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub async fn connect(
         conn: &DbConnection,
@@ -583,7 +592,7 @@ impl PostgresDriver {
 
     /// Drives `operation` to completion, cancelling it on the server if the receiver is signalled
     /// first. The operation still runs to its end so the server's cancellation error surfaces.
-    async fn cancelable<T>(
+    pub(crate) async fn cancelable<T>(
         &self,
         cancel_token: CancelToken,
         operation: impl Future<Output = std::result::Result<T, tokio_postgres::Error>>,

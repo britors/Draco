@@ -978,3 +978,176 @@ async fn table_sql_recreates_the_table_and_sessions_are_terminated() {
         std::panic::resume_unwind(panic);
     }
 }
+
+#[tokio::test]
+#[ignore]
+async fn plain_queries_open_in_pages_and_anything_else_runs_whole() {
+    let _store = isolated_store().await;
+    let password = secrets::get_password(&env("DRACO_TEST_CONN_ID"))
+        .await
+        .expect("source password available in Secret Service");
+    let app = Application::new();
+    let id = format!("draco-live-pages-{}", std::process::id());
+    let schema = format!("draco_pages_{}", std::process::id());
+    let scenario = AssertUnwindSafe(async {
+        app.save_connection(live_input(&id, "pages", false))
+            .await
+            .expect("save connection");
+        app.connect(&id, &password, 30_000, None, None)
+            .await
+            .expect("connect");
+        app.execute_script(
+            &id,
+            &format!(
+                "CREATE SCHEMA {schema};
+                 CREATE TABLE {schema}.\"CompanyUser\" AS
+                   SELECT n AS id, repeat('x', 200) AS name FROM generate_series(1, 280000) AS n;
+                 CREATE TABLE {schema}.log (n int);
+                 CREATE FUNCTION {schema}.record(n int) RETURNS int LANGUAGE sql AS
+                   $$ INSERT INTO {schema}.log VALUES (n) RETURNING n $$;
+                 CREATE FUNCTION {schema}.sneaky(n int) RETURNS int STABLE LANGUAGE plpgsql AS
+                   $$ BEGIN PERFORM {schema}.record(n); RETURN n; END $$"
+            ),
+        )
+        .await
+        .expect("fixture");
+
+        let sql = format!("select * from {schema}.\"CompanyUser\"; ");
+        let first = app
+            .execute_paged_query(&id, "page-1", &sql)
+            .await
+            .expect("first page");
+        assert_eq!((first.rows.len(), first.total_rows), (50, 50));
+        assert_eq!(first.columns, ["id", "name"]);
+        assert_eq!(first.column_types, ["integer", "text"]);
+        assert_eq!(first.cursor.as_deref(), Some("page-1"));
+        assert!(first.duration_ms < 2_000, "{} ms", first.duration_ms);
+        assert_eq!(
+            app.count_query_rows(&id, "count-1", &sql).await.unwrap(),
+            280_000
+        );
+        let mut ids: Vec<i64> = first
+            .rows
+            .iter()
+            .map(|row| row["id"].as_i64().unwrap())
+            .collect();
+        for limit in [50, 50, 9_850] {
+            let page = app.fetch_result_page("page-1", limit).await.unwrap();
+            assert_eq!(page.rows.len(), limit);
+            assert!(page.has_more);
+            ids.extend(page.rows.iter().map(|row| row["id"].as_i64().unwrap()));
+        }
+        assert_eq!(ids.len(), 10_000);
+        ids.sort_unstable();
+        ids.dedup();
+        assert_eq!(ids.len(), 10_000, "a row came twice");
+
+        // A new result replaces the open one, and the pool never runs out.
+        for round in 0..8 {
+            let token = format!("replaced-{round}");
+            app.execute_paged_query(&id, &token, &sql).await.unwrap();
+        }
+        assert!(app.fetch_result_page("page-1", 50).await.is_err());
+        app.close_result("replaced-7").await;
+        assert!(app.fetch_result_page("replaced-7", 50).await.is_err());
+
+        // The end of the result closes it.
+        let short = format!("SELECT * FROM {schema}.\"CompanyUser\" WHERE id <= 70 ORDER BY id");
+        app.execute_paged_query(&id, "short", &short).await.unwrap();
+        let last = app.fetch_result_page("short", 50).await.unwrap();
+        assert_eq!((last.rows.len(), last.has_more), (20, false));
+        assert_eq!(last.rows[19]["id"], 70);
+        assert!(app.fetch_result_page("short", 50).await.is_err());
+        let small = app
+            .execute_paged_query(&id, "small", "-- one\nSELECT 1 AS one")
+            .await
+            .unwrap();
+        assert!(small.cursor.is_none());
+
+        // What writes runs once and to its end, even through a function declared as stable.
+        for (function, rows) in [("record", 120), ("sneaky", 120)] {
+            let whole = app
+                .execute_paged_query(
+                    &id,
+                    function,
+                    &format!("SELECT {schema}.{function}(n) FROM generate_series(1, 120) AS n"),
+                )
+                .await
+                .unwrap_or_else(|error| panic!("{function}: {error:?}"));
+            assert!(whole.cursor.is_none());
+            assert_eq!(whole.rows.len(), rows);
+        }
+        let update = format!(
+            "WITH gone AS (DELETE FROM {schema}.\"CompanyUser\" WHERE id > 279900 RETURNING id) \
+             SELECT * FROM gone"
+        );
+        let deleted = app.execute_paged_query(&id, "cte", &update).await.unwrap();
+        assert_eq!((deleted.rows.len(), deleted.cursor), (100, None));
+        let locked = format!("SELECT id FROM {schema}.\"CompanyUser\" LIMIT 60 FOR UPDATE");
+        let locked = app.execute_paged_query(&id, "lock", &locked).await.unwrap();
+        assert_eq!((locked.rows.len(), locked.cursor), (60, None));
+        let logged = app
+            .execute_query(&id, &format!("SELECT count(*) AS n FROM {schema}.log"))
+            .await
+            .unwrap();
+        assert_eq!(logged.rows[0]["n"], 240);
+        let shown = app
+            .execute_paged_query(&id, "show", "SHOW server_version")
+            .await
+            .unwrap();
+        assert_eq!(shown.rows.len(), 1);
+
+        // Errors keep PostgreSQL's own message, and none leaves a transaction behind.
+        for sql in ["SELECT nothing_here", "SELECT 1; SELECT 2", "SELECT 1/0"] {
+            assert!(app.execute_paged_query(&id, "bad", sql).await.is_err());
+        }
+        app.execute_paged_query(
+            &id,
+            "late",
+            "SELECT 100 / (60 - n) AS v FROM generate_series(1, 100) AS n",
+        )
+        .await
+        .expect("the error is past the first page");
+        assert!(app.fetch_result_page("late", 50).await.is_err());
+        let open = app
+            .execute_query(
+                &id,
+                "SELECT count(*) AS n FROM pg_stat_activity \
+                 WHERE application_name LIKE 'draco-%' AND state LIKE 'idle in transaction%'",
+            )
+            .await
+            .unwrap();
+        assert_eq!(open.rows[0]["n"], 0);
+
+        // Cancelling reaches a first page that is still running.
+        let (slow, cancelled) = tokio::join!(
+            app.execute_paged_query(
+                &id,
+                "slow",
+                "SELECT count(*) FROM generate_series(1, 20000) a, generate_series(1, 200000) b",
+            ),
+            async {
+                tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+                app.cancel_query_operation("slow").await
+            }
+        );
+        cancelled.expect("cancel");
+        assert!(slow.is_err());
+
+        app.execute_paged_query(&id, "open", &sql).await.unwrap();
+        app.disconnect(&id).await.unwrap();
+        assert!(app.fetch_result_page("open", 50).await.is_err());
+        app.connect(&id, &password, 30_000, None, None)
+            .await
+            .expect("reconnect");
+    })
+    .catch_unwind()
+    .await;
+    let _ = app
+        .execute_script(&id, &format!("DROP SCHEMA IF EXISTS {schema} CASCADE"))
+        .await;
+    let _ = app.delete_connection(&id).await;
+    if let Err(panic) = scenario {
+        std::panic::resume_unwind(panic);
+    }
+}

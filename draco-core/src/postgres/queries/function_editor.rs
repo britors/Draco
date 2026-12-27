@@ -2,6 +2,7 @@ use serde::Serialize;
 
 use super::helpers::*;
 use crate::error::Result;
+use crate::postgres::cursor::QueryCursor;
 use crate::postgres::notices::ServerNotice;
 use crate::postgres::pool::{type_label, PostgresDriver, ScriptResult, TextQueryResult};
 use tokio::sync::watch;
@@ -208,6 +209,31 @@ pub async fn execute_query_cancelable(
     Ok(text_query_result(
         driver.query_text_cancelable(sql, cancel_rx).await?,
     ))
+}
+
+/// Opens a query as a cursor and reads its first `limit` rows; see `PostgresDriver::open_cursor`.
+pub async fn open_result(
+    driver: &PostgresDriver,
+    sql: &str,
+    limit: usize,
+    cancel_rx: watch::Receiver<bool>,
+) -> Result<Option<(QueryResult, Option<QueryCursor>)>> {
+    Ok(driver
+        .open_cursor(sql, limit, cancel_rx)
+        .await?
+        .map(|(first, cursor)| (text_query_result(first), cursor)))
+}
+
+/// The next rows of an open result.
+pub async fn fetch_result(
+    cursor: &mut QueryCursor,
+    limit: usize,
+) -> Result<Vec<serde_json::Map<String, serde_json::Value>>> {
+    let rows = cursor.fetch(limit).await?;
+    Ok(rows
+        .iter()
+        .map(|row| text_row_to_json_map(&cursor.columns, row))
+        .collect())
 }
 
 fn text_query_result(result: TextQueryResult) -> QueryResult {

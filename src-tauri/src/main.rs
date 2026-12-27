@@ -17,8 +17,8 @@ use draco_app::{
     FinishedOperation, FunctionDefinitionView, GithubBranch, GithubConnection, GithubPullRequest,
     GithubRepository, GithubSettings, Health, HistoryView, InsertTableRowInput, OperationOutcome,
     ParsedConnectionUrlView, PreferencesView, QueryResult, QueryStatsView, ReplicationStatus,
-    RestoreOptionsInput, RoleView, SchemaDiffInput, SchemaDiffView, SchemaObjectView, SchemaView,
-    SearchResultView, SnippetInput, SnippetView, TableDetailView, TableImportFileView,
+    RestoreOptionsInput, ResultPage, RoleView, SchemaDiffInput, SchemaDiffView, SchemaObjectView,
+    SchemaView, SearchResultView, SnippetInput, SnippetView, TableDetailView, TableImportFileView,
     TableImportInput, TableImportPreviewView, TableImportResultView, TableImportSourceInput,
     TableMaintenanceOperation, TableView, ToolResultView, TriggerInput, UpdateRoleInput,
     UpdateStatusView, UpdateTableCellInput,
@@ -420,6 +420,50 @@ async fn execute_query(
         None => state.execute_query(&id, &sql).await,
     }
     .map_err(Into::into)
+}
+
+#[tauri::command]
+async fn execute_paged_query(
+    state: State<'_, Application>,
+    id: String,
+    sql: String,
+    operation_id: String,
+) -> Result<QueryResult, CommandError> {
+    state
+        .execute_paged_query(&id, &operation_id, &sql)
+        .await
+        .map_err(Into::into)
+}
+
+#[tauri::command]
+async fn fetch_result_page(
+    state: State<'_, Application>,
+    cursor: String,
+    limit: usize,
+) -> Result<ResultPage, CommandError> {
+    state
+        .fetch_result_page(&cursor, limit)
+        .await
+        .map_err(Into::into)
+}
+
+#[tauri::command]
+async fn count_query_rows(
+    state: State<'_, Application>,
+    id: String,
+    sql: String,
+    operation_id: String,
+) -> Result<i64, CommandError> {
+    state
+        .count_query_rows(&id, &operation_id, &sql)
+        .await
+        .map_err(Into::into)
+}
+
+#[tauri::command]
+async fn close_result(state: State<'_, Application>, cursor: String) -> Result<(), CommandError> {
+    state.close_result(&cursor).await;
+    Ok(())
 }
 
 #[tauri::command]
@@ -1754,6 +1798,10 @@ fn builder() -> tauri::Builder<tauri::Wry> {
             connect_stored,
             disconnect,
             execute_query,
+            execute_paged_query,
+            fetch_result_page,
+            count_query_rows,
+            close_result,
             execute_script,
             execute_explain,
             cancel_query,

@@ -53,6 +53,14 @@ mostra como aviso. Colunas com nome repetido recebem um sufixo (`id`, `id_2`), p
 indexadas pelo nome. O backend guarda no máximo 10 mil linhas por resultado e descarta o restante
 durante a leitura, sem cancelar a instrução; `total_rows` traz o total, e a UI avisa o corte.
 
+O editor usa `execute_paged_query`: uma consulta simples roda uma vez, num cursor dentro de uma
+transação `READ ONLY`, e devolve as primeiras 50 linhas com um `cursor`; `fetch_result_page` lê as
+seguintes conforme a rolagem, sem repetir nem pular linhas. O que não é consulta simples, escreve ou
+chama função volátil roda inteiro, como em `execute_query`, e vem sem `cursor`. Há no máximo um
+resultado aberto, que ocupa uma sessão do pool e fecha ao ser substituído, ao chegar ao fim, ao
+desconectar ou após 5 minutos sem leitura. O total vem de `count_query_rows`, em outra sessão, e
+pode faltar se a contagem passar do tempo limite. Copiar e exportar leem até 10 mil linhas.
+
 `execute_query(connection_id, sql)` executa uma única query preparada. Para múltiplas instruções,
 o frontend deve chamar `execute_script(connection_id, sql)`. A instrução é preparada antes
 (protocolo estendido, que rejeita instruções extras e fornece as colunas mesmo sem linhas) e então
@@ -159,7 +167,7 @@ O shell inicial em `src-tauri` expõe:
 | `github_create_pull_request` | abrir um pull request da branch de trabalho para a base selecionada |
 | `list_connections` | listar metadados e estados; sessões abertas em outros bancos vêm junto, com `parent_id` |
 | `list_databases` | listar os bancos em que a role tem `CONNECT`, sem templates, com o `session_id` de cada um |
-| `open_database` | abrir uma sessão em outro banco com a mesma credencial e o mesmo túnel SSH (pool de 2) |
+| `open_database` | abrir uma sessão em outro banco com a mesma credencial e o mesmo túnel SSH (pool de 3) |
 | `save_connection` / `delete_connection` | persistir metadados sem senha, incluindo `environment` (`development`/`staging`/`production` ou ausente) e `read_only`; mudar `read_only` fecha a sessão ativa |
 | `list_connection_folders` | listar as pastas (`id`, `name`, `parent_id`), sem limite de níveis; cada conexão traz o próprio `folder_id` |
 | `save_connection_folder` / `delete_connection_folder` | criar, renomear, mover e excluir pastas; o nome é único entre irmãs, uma pasta não entra nela mesma nem nas subpastas, e excluir sobe o conteúdo um nível sem apagar conexões |
@@ -170,6 +178,8 @@ O shell inicial em `src-tauri` expõe:
 | `preview_connection_imports` / `choose_connection_import_file` | ler `PGSERVICEFILE`/`~/.pg_service.conf` e `PGPASSFILE`/`~/.pgpass`, ou um arquivo escolhido no seletor nativo, e listar candidatos sem senha (apenas `has_password`) |
 | `import_connections` / `discard_connection_import` | testar e salvar os candidatos selecionados da última pré-visualização (válida por 10 minutos); as senhas lidas ficam só na memória do backend até irem para o Secret Service |
 | `execute_query` / `execute_script` | executar SQL pela conexão ativa; o resultado traz `column_types` (vazio em script) e `notices`, até 500 mensagens do servidor |
+| `execute_paged_query` / `fetch_result_page` / `close_result` | abrir o resultado de uma consulta em páginas, ler as próximas linhas (`rows`, `has_more`) e fechá-lo |
+| `count_query_rows` | contar as linhas de uma consulta em transação somente leitura, cancelável por `operationId` |
 | `open_sql_file` / `save_sql_file` | abrir e salvar `.sql` pelo diálogo nativo; a webview recebe só o nome e um `file_id`, nunca o caminho. Recusa arquivo acima de 10 MB, fora de UTF-8 ou alterado por outro programa |
 | `execute_explain` | gerar plano JSON com `EXPLAIN` puro, sem `ANALYZE` |
 | `cancel_query` | cancelar a operação ativa |

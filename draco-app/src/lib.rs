@@ -24,6 +24,7 @@ use draco_core::manager::{ConnectionManager, ConnectionStatus};
 use draco_core::postgres::backup::{
     DumpFormat, DumpOptions, RestoreOptions, ToolConnection, ToolEvent,
 };
+use draco_core::postgres::cursor::QueryCursor;
 pub use draco_core::postgres::notices::ServerNotice;
 pub use draco_core::postgres::queries::{
     ReplicaRow, ReplicationSlotRow, ReplicationStatus, StandbyStatus,
@@ -707,6 +708,44 @@ pub struct QueryResult {
     pub column_types: Vec<String>,
     /// What the server said while the SQL ran (`RAISE NOTICE`, warnings).
     pub notices: Vec<ServerNotice>,
+    /// Identifies the open result when only its first page came; `fetch_result_page` reads on.
+    /// `total_rows` is then just what was read so far.
+    pub cursor: Option<String>,
+}
+
+/// More rows of an open result.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ResultPage {
+    pub rows: Vec<serde_json::Map<String, serde_json::Value>>,
+    pub has_more: bool,
+}
+
+/// Rows the editor shows at first and adds on each scroll.
+pub const RESULT_PAGE_ROWS: usize = 50;
+
+/// Most rows of one page, as when copying or exporting.
+const MAX_PAGE_ROWS: usize = 10_000;
+
+/// An open result keeps a transaction on the server, which holds back vacuum and schema changes,
+/// so it is closed after this long without being read.
+const RESULT_IDLE_LIMIT: Duration = Duration::from_secs(300);
+
+struct OpenResult {
+    token: String,
+    connection_id: String,
+    /// Absent while a page is being read.
+    cursor: Option<QueryCursor>,
+    used: Instant,
+}
+
+/// The editor shows one result at a time, so at most one is open.
+type OpenResultSlot = Arc<Mutex<Option<OpenResult>>>;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ExecutionMode {
+    Query,
+    Paged,
+    Script,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -775,6 +814,7 @@ pub struct Application {
     operations: Mutex<HashMap<String, watch::Sender<bool>>>,
     authorized_files: Mutex<HashMap<String, (FileAuthorizationPurpose, Instant)>>,
     pending_import: Mutex<Option<connection_import::PendingImport>>,
+    open_result: OpenResultSlot,
 }
 
 impl Application {
@@ -786,6 +826,7 @@ impl Application {
             operations: Mutex::new(HashMap::new()),
             authorized_files: Mutex::new(HashMap::new()),
             pending_import: Mutex::new(None),
+            open_result: OpenResultSlot::default(),
         }
     }
 
@@ -1115,15 +1156,23 @@ impl Application {
             return Err(ApplicationError::ConnectionNotFound(id.to_string()));
         }
         manager.disconnect(id).await;
+        drop(manager);
+        // Its session is not in the pool, so closing the pool does not reach it.
+        let mut slot = self.open_result.lock().await;
+        if slot.as_ref().is_some_and(|open| {
+            open.connection_id == id || split_session_id(&open.connection_id).0 == id
+        }) {
+            slot.take();
+        }
         Ok(())
     }
 
     pub async fn execute_query(&self, id: &str, sql: &str) -> Result<QueryResult> {
-        self.execute(id, sql, false, None).await
+        self.execute(id, sql, ExecutionMode::Query, None).await
     }
 
     pub async fn execute_script(&self, id: &str, sql: &str) -> Result<QueryResult> {
-        self.execute(id, sql, true, None).await
+        self.execute(id, sql, ExecutionMode::Script, None).await
     }
 
     /// Executes one query under an explicit operation ID so a concurrent UI command can cancel
@@ -1135,7 +1184,121 @@ impl Application {
         operation_id: &str,
         sql: &str,
     ) -> Result<QueryResult> {
-        self.execute(id, sql, false, Some(operation_id)).await
+        self.execute(id, sql, ExecutionMode::Query, Some(operation_id))
+            .await
+    }
+
+    /// Like `execute_query_with_operation`, but a plain query returns only its first
+    /// `RESULT_PAGE_ROWS` rows and stays open for `fetch_result_page`. It replaces the result that
+    /// was open before.
+    pub async fn execute_paged_query(
+        &self,
+        id: &str,
+        operation_id: &str,
+        sql: &str,
+    ) -> Result<QueryResult> {
+        self.open_result.lock().await.take();
+        self.execute(id, sql, ExecutionMode::Paged, Some(operation_id))
+            .await
+    }
+
+    /// Reads the next rows of an open result, which closes by itself at the end or on an error.
+    pub async fn fetch_result_page(&self, token: &str, limit: usize) -> Result<ResultPage> {
+        let limit = limit.clamp(1, MAX_PAGE_ROWS);
+        let closed = || {
+            ApplicationError::InvalidInput(Validation::new(
+                "validation.resultClosed",
+                "This result is no longer open; run the query again to load more rows",
+            ))
+        };
+        let mut cursor = {
+            let mut slot = self.open_result.lock().await;
+            slot.as_mut()
+                .filter(|open| open.token == token)
+                .and_then(|open| open.cursor.take())
+                .ok_or_else(closed)?
+        };
+        // The lock is free while reading, so running another query does not wait for this page.
+        let page = queries::fetch_result(&mut cursor, limit).await;
+        let mut slot = self.open_result.lock().await;
+        let current = slot.as_mut().filter(|open| open.token == token);
+        let has_more = matches!(&page, Ok(rows) if rows.len() == limit);
+        match current {
+            Some(open) if has_more => {
+                open.cursor = Some(cursor);
+                open.used = Instant::now();
+            }
+            current => {
+                if current.is_some() {
+                    *slot = None;
+                }
+                drop(slot);
+                cursor.close().await;
+            }
+        }
+        Ok(ResultPage {
+            rows: page?,
+            has_more,
+        })
+    }
+
+    /// Closes an open result. One already closed or replaced is not an error.
+    pub async fn close_result(&self, token: &str) {
+        let open = {
+            let mut slot = self.open_result.lock().await;
+            if slot.as_ref().is_some_and(|open| open.token == token) {
+                slot.take()
+            } else {
+                None
+            }
+        };
+        if let Some(cursor) = open.and_then(|open| open.cursor) {
+            cursor.close().await;
+        }
+    }
+
+    /// Total rows of a query, counted by the server in a separate session.
+    pub async fn count_query_rows(&self, id: &str, operation_id: &str, sql: &str) -> Result<i64> {
+        let (driver, _) = self.connected_driver(id).await?;
+        let cancel_rx = self.register_operation(operation_id).await?;
+        let count = driver.count_rows(sql, cancel_rx).await;
+        self.finish_operation(operation_id).await;
+        Ok(count?)
+    }
+
+    /// Keeps the rest of a result for `fetch_result_page` until it stays idle for too long.
+    async fn keep_result_open(&self, token: &str, connection_id: &str, cursor: QueryCursor) {
+        *self.open_result.lock().await = Some(OpenResult {
+            token: token.to_string(),
+            connection_id: connection_id.to_string(),
+            cursor: Some(cursor),
+            used: Instant::now(),
+        });
+        let slot = Arc::downgrade(&self.open_result);
+        let token = token.to_string();
+        tokio::spawn(async move {
+            let mut wait = RESULT_IDLE_LIMIT;
+            loop {
+                tokio::time::sleep(wait).await;
+                let Some(slot) = slot.upgrade() else { return };
+                let mut slot = slot.lock().await;
+                let Some(open) = slot.as_ref().filter(|open| open.token == token) else {
+                    return;
+                };
+                let idle = open.used.elapsed();
+                if open.cursor.is_some() && idle >= RESULT_IDLE_LIMIT {
+                    let expired = slot.take().and_then(|open| open.cursor);
+                    drop(slot);
+                    if let Some(cursor) = expired {
+                        cursor.close().await;
+                    }
+                    return;
+                }
+                wait = RESULT_IDLE_LIMIT
+                    .saturating_sub(idle)
+                    .max(Duration::from_secs(1));
+            }
+        });
     }
 
     /// Same operation-aware contract as `execute_query_with_operation`, for multi-statement
@@ -1146,7 +1309,8 @@ impl Application {
         operation_id: &str,
         sql: &str,
     ) -> Result<QueryResult> {
-        self.execute(id, sql, true, Some(operation_id)).await
+        self.execute(id, sql, ExecutionMode::Script, Some(operation_id))
+            .await
     }
 
     pub async fn execute_explain(&self, id: &str, sql: &str) -> Result<QueryResult> {
@@ -1819,6 +1983,7 @@ impl Application {
             rolled_back: false,
             column_types: Vec::new(),
             notices: Vec::new(),
+            cursor: None,
         })
     }
 
@@ -2550,7 +2715,7 @@ impl Application {
         &self,
         id: &str,
         sql: &str,
-        script: bool,
+        mode: ExecutionMode,
         operation_id: Option<&str>,
     ) -> Result<QueryResult> {
         if sql.trim().is_empty() {
@@ -2568,18 +2733,27 @@ impl Application {
             None => None,
         };
         let started = Instant::now();
-        let core_result = if let Some(cancel_rx) = cancel_rx {
-            if script {
+        let mut open_cursor = None;
+        let core_result = match (mode, cancel_rx) {
+            (ExecutionMode::Paged, Some(cancel_rx)) => {
+                match queries::open_result(&driver, sql, RESULT_PAGE_ROWS, cancel_rx.clone()).await
+                {
+                    Ok(Some((first, cursor))) => {
+                        open_cursor = cursor;
+                        Ok(first)
+                    }
+                    Ok(None) => queries::execute_query_cancelable(&driver, sql, cancel_rx).await,
+                    Err(error) => Err(error),
+                }
+            }
+            (ExecutionMode::Script, Some(cancel_rx)) => {
                 queries::execute_script_cancelable(&driver, sql, cancel_rx).await
-            } else {
+            }
+            (ExecutionMode::Script, None) => queries::execute_script(&driver, sql).await,
+            (_, Some(cancel_rx)) => {
                 queries::execute_query_cancelable(&driver, sql, cancel_rx).await
             }
-        } else {
-            if script {
-                queries::execute_script(&driver, sql).await
-            } else {
-                queries::execute_query(&driver, sql).await
-            }
+            (_, None) => queries::execute_query(&driver, sql).await,
         };
         if let Some(operation_id) = operation_id {
             self.finish_operation(operation_id).await;
@@ -2595,6 +2769,13 @@ impl Application {
             duration_ms,
             row_count: result.total_rows as i64,
         });
+        let cursor = match (open_cursor, operation_id) {
+            (Some(cursor), Some(token)) => {
+                self.keep_result_open(token, id, cursor).await;
+                Some(token.to_string())
+            }
+            _ => None,
+        };
         Ok(QueryResult {
             columns: result.columns,
             rows: result.rows,
@@ -2603,6 +2784,7 @@ impl Application {
             rolled_back: result.rolled_back,
             column_types: result.column_types,
             notices: result.notices,
+            cursor,
         })
     }
 
@@ -2652,6 +2834,7 @@ impl Application {
             rolled_back: false,
             column_types: Vec::new(),
             notices: Vec::new(),
+            cursor: None,
         })
     }
 
