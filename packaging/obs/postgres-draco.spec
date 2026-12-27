@@ -10,7 +10,7 @@
 #
 
 Name:           postgres-draco
-Version:        3.0.0
+Version:        3.1.0
 Release:        1
 Summary:        Cliente de banco de dados do ecossistema Lyra OS
 License:        GPL-3.0-or-later

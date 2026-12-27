@@ -1,4 +1,10 @@
 -------------------------------------------------------------------
+Sun Dec 27 17:30:00 UTC 2026 - rodrigo@dracodb.com.br
+
+- Versão 3.1.0: pastas em vários níveis para organizar as conexões, na lista
+  de conexões e na árvore de objetos.
+
+-------------------------------------------------------------------
 Sat Dec 26 19:30:00 UTC 2026 - rodrigo@dracodb.com.br
 
 - Versão 3.0.0: novo leiaute com árvore de objetos em todas as telas, abas,

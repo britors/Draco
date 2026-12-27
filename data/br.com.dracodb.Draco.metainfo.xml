@@ -98,6 +98,14 @@
   </supports>
 
   <releases>
+    <release version="3.1.0" date="2026-12-27">
+      <description>
+        <p>Organize connections in folders, with as many levels as you need. The folders appear in the connection list and in the object tree.</p>
+        <p>New native packages for Fedora 44 and 45, openSUSE Leap 16.1 and Ubuntu 26.04.</p>
+        <p xml:lang="pt-BR">Organize as conexões em pastas, com quantos níveis precisar. As pastas aparecem na lista de conexões e na árvore de objetos.</p>
+        <p xml:lang="pt-BR">Novos pacotes nativos para Fedora 44 e 45, openSUSE Leap 16.1 e Ubuntu 26.04.</p>
+      </description>
+    </release>
     <release version="3.0.0" date="2026-12-26">
       <description>
         <p>New workspace: the object tree stays beside every screen, queries and tables open in tabs, areas resize by dragging, and the light and dark themes were rebuilt.</p>
