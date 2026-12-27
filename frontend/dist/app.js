@@ -30,7 +30,7 @@ const WRITE_COMMANDS = new Set([
 ]);
 // Free-form SQL is only confirmed when the heuristic sees a possible write; on read-only
 // connections PostgreSQL itself rejects the write, so no confirmation is asked there.
-const SQL_COMMANDS = new Set(['execute_query', 'execute_script']);
+const SQL_COMMANDS = new Set(['execute_query', 'execute_paged_query', 'execute_script']);
 const invoke = tauriInvoke ? guardedInvoke : null;
 
 async function guardedInvoke(command, args = {}) {
@@ -4652,6 +4652,8 @@ const RESULT_ROW_HEIGHT = 35;
 const RESULT_OVERSCAN = 10;
 const RESULT_DEFAULT_COLUMN_WIDTH = 180;
 let resultVirtualCleanup = null;
+// Draws the rows of the grid again after more were read.
+let refreshResultRows = null;
 
 function buildResultHeader(column, index, columnElement, type = '') {
   const cell = document.createElement('th');
@@ -4750,7 +4752,6 @@ function buildResultRow(result, rowIndex) {
  * function that removes the scroll listener — callers must invoke it before replacing the grid. */
 function renderVirtualizedRows(tbody, result, columnCount) {
   const grid = byId('result-grid');
-  const rowCount = result.rows.length;
   const topSpacer = document.createElement('tr');
   topSpacer.className = 'result-spacer';
   const topCell = document.createElement('td');
@@ -4764,6 +4765,7 @@ function renderVirtualizedRows(tbody, result, columnCount) {
   tbody.append(topSpacer, bottomSpacer);
 
   const update = () => {
+    const rowCount = result.rows.length;
     const { start, end } = visibleRange({
       rowCount,
       rowHeight: RESULT_ROW_HEIGHT,
@@ -4777,6 +4779,8 @@ function renderVirtualizedRows(tbody, result, columnCount) {
     const fragment = document.createDocumentFragment();
     for (let index = start; index < end; index += 1) fragment.append(buildResultRow(result, index));
     tbody.insertBefore(fragment, bottomSpacer);
+    const rowsBelow = rowCount - (grid.scrollTop + grid.clientHeight) / RESULT_ROW_HEIGHT;
+    if (!grid.hidden && rowsBelow < RESULT_LOAD_AHEAD) void loadMoreRows(result);
   };
 
   let frame = null;
@@ -4787,8 +4791,100 @@ function renderVirtualizedRows(tbody, result, columnCount) {
   grid.addEventListener('scroll', onScroll);
   const resized = new ResizeObserver(onScroll);
   resized.observe(grid);
+  refreshResultRows = update;
   update();
   return () => { grid.removeEventListener('scroll', onScroll); resized.disconnect(); };
+}
+
+const RESULT_PAGE_ROWS = 50;
+// Rows left below the visible ones when the next page is requested.
+const RESULT_LOAD_AHEAD = 20;
+// Copy and export read up to this many rows.
+const RESULT_EXPORT_ROWS = 10000;
+
+// Reads the next rows of an open result. Calls made while a page is on its way share it.
+function loadMoreRows(result, limit = RESULT_PAGE_ROWS) {
+  if (!result.cursor) return Promise.resolve();
+  result.loading ??= (async () => {
+    try {
+      const page = await invoke('fetch_result_page', { cursor: result.cursor, limit });
+      if (!result.cursor) return;
+      for (const row of page.rows) result.rows.push(row);
+      if (!page.has_more) {
+        result.cursor = null;
+        result.total_rows = result.rows.length;
+        stopCounting(result);
+      }
+    } catch (error) {
+      if (!result.cursor) return;
+      result.cursor = null;
+      result.interrupted = true;
+      if (state.result === result) byId('result-error').textContent = errorMessage(error, t);
+    } finally {
+      result.loading = null;
+    }
+    if (state.result !== result) return;
+    renderResultSummary(result);
+    refreshResultRows?.();
+  })();
+  return result.loading;
+}
+
+async function loadRowsForExport(result) {
+  while (result.cursor && result.rows.length < RESULT_EXPORT_ROWS) {
+    if (result.loading) await result.loading;
+    else await loadMoreRows(result, RESULT_EXPORT_ROWS - result.rows.length);
+  }
+  if (state.result === result && (result.cursor || result.interrupted)) {
+    byId('result-error').textContent = t('results.exportPartial', { shown: formatCount(result.rows.length) });
+  }
+}
+
+// The count runs beside the first rows, which never wait for it. It may fail or time out on a
+// very large table; the rows still load.
+async function countRows(result, id, sql) {
+  result.connectionId = id;
+  result.countOperation = operationId();
+  result.counting = true;
+  renderResultSummary(result);
+  try {
+    const total = await invoke('count_query_rows', { id, sql, operationId: result.countOperation });
+    if (result.cursor) result.total_rows = Math.max(total, result.rows.length);
+    result.counted = true;
+  } catch { /* the summary says that the total is unknown */ } finally {
+    result.counting = false;
+    if (state.result === result) renderResultSummary(result);
+  }
+}
+
+function stopCounting(result) {
+  if (result.counting) void invoke('cancel_query', { id: result.connectionId, operationId: result.countOperation }).catch(() => {});
+}
+
+// Frees what a result still holds on the server.
+function releaseResult(result) {
+  if (!result) return;
+  stopCounting(result);
+  if (!result.cursor) return;
+  const { cursor } = result;
+  result.cursor = null;
+  void invoke('close_result', { cursor }).catch(() => {});
+}
+
+function formatCount(value) {
+  return new Intl.NumberFormat(t.locale).format(value);
+}
+
+function renderResultSummary(result) {
+  const summary = byId('result-summary');
+  const shown = result.rows.length;
+  summary.dataset.rows = String(shown);
+  if (!result.cursor && !result.interrupted) {
+    summary.textContent = t('results.summary', { count: shown, ms: result.duration_ms });
+    return;
+  }
+  const key = result.counted ? 'results.partial' : result.counting ? 'results.counting' : 'results.uncounted';
+  summary.textContent = t(key, { shown: formatCount(shown), total: formatCount(result.total_rows), ms: result.duration_ms });
 }
 
 function resultWarnings(result) {
@@ -4879,8 +4975,10 @@ function renderPlan(result) {
 }
 
 function renderResult(result) {
+  if (state.result !== result) releaseResult(state.result);
   state.result = result;
   if (resultVirtualCleanup) { resultVirtualCleanup(); resultVirtualCleanup = null; }
+  refreshResultRows = null;
   const grid = byId('result-grid');
   const error = byId('result-error');
   error.textContent = '';
@@ -4899,8 +4997,7 @@ function renderResult(result) {
     grid.append(empty);
     return;
   }
-  byId('result-summary').textContent = t('results.summary', { count: result.rows.length, ms: result.duration_ms });
-  byId('result-summary').dataset.rows = String(result.rows.length);
+  renderResultSummary(result);
   grid.replaceChildren();
   if (!result.columns.length) {
     const empty = document.createElement('div');
@@ -4942,6 +5039,7 @@ async function runQuery(mode = 'query') {
   state.currentQueryId = id;
   state.currentQueryOperationId = operationId();
   state.cancelRequested = false;
+  releaseResult(state.result);
   byId('run-query').disabled = true;
   byId('run-script').disabled = true;
   byId('explain-query').disabled = true;
@@ -4951,9 +5049,10 @@ async function runQuery(mode = 'query') {
   const operationKind = explain ? 'explain' : script ? 'script' : 'query';
   const startedAt = performance.now();
   try {
-    const command = explain ? 'execute_explain' : script ? 'execute_script' : 'execute_query';
+    const command = explain ? 'execute_explain' : script ? 'execute_script' : 'execute_paged_query';
     const result = await invoke(command, { id, sql, operationId: state.currentQueryOperationId });
     renderResult(result);
+    if (result.cursor) void countRows(result, id, sql);
     if (explain) renderPlan(result);
     byId('result-error').textContent = resultWarnings(result).join(' ');
     byId('query-status').textContent = explain ? t('query.planReady') : t('query.completed');
@@ -4981,19 +5080,23 @@ async function cancelQuery() {
   try { await invoke('cancel_query', { id: state.currentQueryId, operationId: state.currentQueryOperationId }); } catch (error) { /* query result reports the final state */ }
 }
 
-function downloadResult(format) {
-  if (!state.result) return;
-  const { content, type, extension } = serializeResult(state.result, format);
+async function downloadResult(format) {
+  const { result } = state;
+  if (!result) return;
+  await loadRowsForExport(result);
+  const { content, type, extension } = serializeResult(result, format);
   const url = URL.createObjectURL(new Blob([content], { type }));
   const link = document.createElement('a');
   link.href = url; link.download = `draco-result.${extension}`; link.click(); URL.revokeObjectURL(url);
 }
 
 async function copyResult() {
-  if (!state.result) return;
+  const { result } = state;
+  if (!result) return;
+  await loadRowsForExport(result);
   try {
     if (!navigator.clipboard?.writeText) throw new Error('Clipboard API unavailable');
-    await navigator.clipboard.writeText(resultToTsv(state.result));
+    await navigator.clipboard.writeText(resultToTsv(result));
     byId('query-status').textContent = t('results.copied');
   } catch {
     await showAlert(t('results.copyFailed'), t('results.copyUnavailable'));

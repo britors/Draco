@@ -1,4 +1,5 @@
 pub mod backup;
+pub mod cursor;
 pub mod notices;
 pub mod pool;
 pub mod queries;
