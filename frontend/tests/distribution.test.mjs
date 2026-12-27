@@ -74,8 +74,11 @@ test('tag releases publish native Windows, Debian, Fedora and openSUSE packages'
   assert.match(releaseWorkflow, /runs-on: windows-latest/);
   assert.match(releaseWorkflow, /cargo tauri build --bundles nsis/);
   assert.match(releaseWorkflow, /cargo tauri build --bundles deb/);
-  assert.match(releaseWorkflow, /container: fedora:43/);
-  assert.match(releaseWorkflow, /container: opensuse\/leap:16\.0/);
+  for (const [image, versions] of [['ubuntu', ['24.04', '26.04']], ['fedora', ['43', '44', '45']], ['opensuse/leap', ['16.0', '16.1']]]) {
+    const job = releaseWorkflow.split(/\n(?=  [\w-]+:\n)/).find((text) => text.includes(`container: ${image}:\${{ matrix.version }}`));
+    assert.ok(job, `no job builds on ${image}`);
+    assert.deepEqual([...job.matchAll(/- version: '([\d.]+)'/g)].map(([, version]) => version), versions, image);
+  }
   assert.equal((releaseWorkflow.match(/bash scripts\/package-release-rpm\.sh/g) ?? []).length, 2);
   assert.match(releaseWorkflow, /bash scripts\/normalize-tauri-deb\.sh/);
   assert.doesNotMatch(releaseWorkflow, /applications\/Draco\.desktop/);

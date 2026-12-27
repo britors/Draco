@@ -98,14 +98,14 @@ cargo test -p draco-tauri
 
 ## Installation
 
-Every `vX.Y.Z` tag builds four native packages and attaches them to the GitHub
+Every `vX.Y.Z` tag builds eight native packages and attaches them to the GitHub
 Release:
 
 - Windows x64 NSIS installer (`.exe`), with no console window and installed for
   the current user by default;
-- `.deb` package built on Ubuntu 24.04;
-- `.rpm` package built on Fedora 43;
-- `.rpm` package built on openSUSE Leap 16.0.
+- `.deb` package built on Ubuntu 24.04 and 26.04;
+- `.rpm` package built on Fedora 43, 44 and 45;
+- `.rpm` package built on openSUSE Leap 16.0 and 16.1.
 
 The official RPM on OBS (`home:rodrigosbrito:lyra/postgres-draco`) remains
 available for openSUSE. The OBS package is not called plain "draco" because that
