@@ -16,6 +16,8 @@ use draco_core::connection::{
     database_session_id, split_session_id, validate_connection, DbConnection, DbConnectionDraft,
 };
 use draco_core::error::CoreError;
+pub use draco_core::folders::ConnectionFolder;
+use draco_core::folders::{FolderError, MAX_FOLDER_NAME};
 use draco_core::github;
 pub use draco_core::github::{GithubBranch, GithubConnection, GithubPullRequest, GithubRepository};
 use draco_core::manager::{ConnectionManager, ConnectionStatus};
@@ -172,6 +174,7 @@ pub struct ConnectionView {
     pub ssh_jump_user: Option<String>,
     pub ssh_jump_key_path: Option<String>,
     pub favorite: bool,
+    pub folder_id: Option<String>,
     pub environment: Option<ConnectionEnvironment>,
     pub read_only: bool,
     pub state: ConnectionState,
@@ -201,6 +204,8 @@ pub struct ConnectionInput {
     pub ssh_jump_user: Option<String>,
     pub ssh_jump_key_path: Option<String>,
     pub favorite: bool,
+    #[serde(default)]
+    pub folder_id: Option<String>,
     #[serde(default)]
     pub environment: Option<ConnectionEnvironment>,
     #[serde(default)]
@@ -848,6 +853,42 @@ impl Application {
             })
             .map(|conn| self.view_for(&manager, conn))
             .collect())
+    }
+
+    pub fn list_connection_folders(&self) -> Result<Vec<ConnectionFolder>> {
+        Ok(store::list_folders()?)
+    }
+
+    /// Creates a folder (no `id`), or renames and moves an existing one. Without `parent_id` it is
+    /// at the top level.
+    pub async fn save_connection_folder(
+        &self,
+        id: Option<&str>,
+        name: &str,
+        parent_id: Option<&str>,
+    ) -> Result<ConnectionFolder> {
+        // The manager lock keeps two changes from overwriting each other's file.
+        let _manager = self.manager.lock().await;
+        store::save_folder(id, name, parent_id)?.map_err(folder_error)
+    }
+
+    /// Deletes a folder; its connections and subfolders move to the folder above.
+    pub async fn delete_connection_folder(&self, id: &str) -> Result<()> {
+        let mut manager = self.manager.lock().await;
+        store::delete_folder(id)?.map_err(folder_error)?;
+        manager.sync_connections(store::list_connections());
+        Ok(())
+    }
+
+    /// Lists a connection in another folder, or at the top level. Its session stays open.
+    pub async fn move_connection(&self, id: &str, folder_id: Option<&str>) -> Result<()> {
+        let mut manager = self.manager.lock().await;
+        store::move_connection(id, folder_id)?.map_err(|error| match error {
+            FolderError::ConnectionNotFound => ApplicationError::ConnectionNotFound(id.to_string()),
+            other => folder_error(other),
+        })?;
+        manager.sync_connections(store::list_connections());
+        Ok(())
     }
 
     /// Databases of the server that the connection's role may open. `id` may be the saved
@@ -2701,6 +2742,7 @@ impl Application {
             ssh_jump_user: conn.ssh_jump_user,
             ssh_jump_key_path: conn.ssh_jump_key_path,
             favorite: conn.favorite,
+            folder_id: conn.folder_id,
             environment: conn.environment,
             read_only: conn.read_only,
             state: managed
@@ -3581,10 +3623,35 @@ impl ConnectionInput {
             ssh_jump_user: self.ssh_jump_user,
             ssh_jump_key_path: self.ssh_jump_key_path,
             favorite: self.favorite,
+            folder_id: self.folder_id,
             environment: self.environment,
             read_only: self.read_only,
         }
     }
+}
+
+fn folder_error(error: FolderError) -> ApplicationError {
+    ApplicationError::InvalidInput(match error {
+        FolderError::NameRequired => {
+            Validation::new("validation.folderNameRequired", "Enter a folder name")
+        }
+        FolderError::NameTooLong => Validation::new(
+            "validation.folderNameTooLong",
+            format!("The folder name can have at most {MAX_FOLDER_NAME} characters"),
+        )
+        .param("max", MAX_FOLDER_NAME.to_string()),
+        FolderError::DuplicateName => Validation::new(
+            "validation.folderNameTaken",
+            "There is already a folder with this name here",
+        ),
+        FolderError::InsideItself => Validation::new(
+            "validation.folderInsideItself",
+            "A folder cannot be moved into itself or its subfolders",
+        ),
+        FolderError::NotFound | FolderError::ConnectionNotFound => {
+            Validation::new("validation.folderNotFound", "The folder no longer exists")
+        }
+    })
 }
 
 fn validate_input(input: &ConnectionInput) -> Result<()> {
@@ -3694,6 +3761,7 @@ mod tests {
             ssh_jump_user: None,
             ssh_jump_key_path: None,
             favorite: false,
+            folder_id: None,
             environment: None,
             read_only: false,
         }

@@ -33,8 +33,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       # site/index.html (pt-BR) and site/en/index.html are written against a known release so they
       # preview locally. At publish time every mention of that version in both pages is replaced by
-      # the latest GitHub Release, after checking that the release really has the four packages the
-      # download cards link to.
+      # the latest GitHub Release, after checking that the release really has the packages the
+      # download cards link to. Cards for distributions added after that release are left out.
       - name: Point downloads at the latest release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -51,6 +51,16 @@ jobs:
             "draco_${version}_opensuse-leap16.0_x86_64.rpm" \
             "Draco_${version}_windows_x64-setup.exe"; do
             grep -qxF "$asset" <<<"$assets" || { echo "release $tag is missing $asset" >&2; exit 1; }
+          done
+          for asset in \
+            "ubuntu26.04_amd64.deb" \
+            "fedora44_x86_64.rpm" \
+            "fedora45_x86_64.rpm" \
+            "opensuse-leap16.1_x86_64.rpm"; do
+            if ! grep -qxF "draco_${version}_${asset}" <<<"$assets"; then
+              echo "release $tag has no $asset; leaving its card out"
+              sed -i "/<a class=\"download-card\".*_${asset//./\\.}\"/,/<\/a>/d" site/index.html site/en/index.html
+            fi
           done
           for page in site/index.html site/en/index.html; do
             current="$(grep -oP '"softwareVersion": "\K[0-9]+\.[0-9]+\.[0-9]+' "$page")"

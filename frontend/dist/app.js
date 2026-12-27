@@ -5,6 +5,7 @@ import { explainTree } from './explain-plan.js';
 import { applySuggestion, buildCompletionIndex, suggest } from './sql-autocomplete.js';
 import { visibleRange } from './virtual-list.js';
 import { explorerDatabases, explorerMenuActions, groupSchemaObjects, qualifiedName, schemaGroups, schemaObjectSql, sqlName, tableSelectSql } from './explorer-navigation.js';
+import { folderPaths, folderTree } from './connection-folders.js';
 import { openContextMenu } from './context-menu.js';
 import { nextTableSort, TABLE_FILTER_OPERATORS, tableFilterLabel, tableFilterNeedsValue } from './table-view.js';
 import { clampResultColumnWidth } from './result-columns.js';
@@ -59,7 +60,7 @@ const currentWindow = window.__TAURI__?.window?.getCurrentWindow?.();
 const t = createTranslator(resolveLocale(navigator.languages?.length ? navigator.languages : [navigator.language]));
 document.documentElement.lang = t.locale;
 applyTranslations(document, t);
-const state = { view: 'connections', objectTabs: [], connections: [], databases: {}, selectedConnectionId: null, selectedSchema: null, explorerFilter: '', explorerFilterRequest: 0, explorerConnectionRequest: 0, lastTested: null, result: null, currentQueryId: null, currentQueryOperationId: null, cancelRequested: false, currentOperationId: null, preferences: { version: '3.0.0', theme: 'dark', accent: 'coral', check_updates_on_startup: true, programming_workspace: null, notify_long_operations: true }, releaseUrl: '', queryTabs: [{ id: 1, label: t('query.tabLabel', { number: 1 }), sql: '' }], currentQueryTabId: 1 };
+const state = { view: 'connections', objectTabs: [], connections: [], connectionFolders: [], databases: {}, selectedConnectionId: null, selectedSchema: null, explorerFilter: '', explorerFilterRequest: 0, explorerConnectionRequest: 0, lastTested: null, result: null, currentQueryId: null, currentQueryOperationId: null, cancelRequested: false, currentOperationId: null, preferences: { version: '3.0.0', theme: 'dark', accent: 'coral', check_updates_on_startup: true, programming_workspace: null, notify_long_operations: true }, releaseUrl: '', queryTabs: [{ id: 1, label: t('query.tabLabel', { number: 1 }), sql: '' }], currentQueryTabId: 1 };
 let dialogResolver = null;
 let aiReviewRequest = null;
 let aiReviewReturnFocus = null;
@@ -891,6 +892,7 @@ function connectionInput() {
     ssh_jump_user: optional('jump-user'),
     ssh_jump_key_path: optional('jump-key-path'),
     favorite: byId('favorite').checked,
+    folder_id: byId('connection-folder').value || null,
     environment: byId('environment').value || null,
     read_only: byId('read-only').checked,
   };
@@ -1076,6 +1078,9 @@ function savedConnections() {
   return state.connections.filter((connection) => !connection.parent_id);
 }
 
+// Ids of the folders closed in the connection list.
+const collapsedFolders = new Set();
+
 function renderConnections() {
   const list = byId('connection-list');
   list.replaceChildren();
@@ -1084,7 +1089,7 @@ function renderConnections() {
     list.append(errorState(t('connections.damagedTitle'), errorMessage(state.connectionsError, t)));
     return;
   }
-  if (!savedConnections().length) {
+  if (!savedConnections().length && !state.connectionFolders.length) {
     const empty = document.createElement('div');
     empty.className = 'empty-state';
     const title = document.createElement('strong');
@@ -1096,63 +1101,189 @@ function renderConnections() {
     return;
   }
   const connections = savedConnections().sort((left, right) => Number(right.favorite) - Number(left.favorite));
-  for (const connection of connections) {
-    const card = document.createElement('article');
-    card.className = 'connection-card';
-    const meta = document.createElement('div');
-    meta.className = 'connection-meta';
-    const dot = document.createElement('span');
-    dot.className = `state-dot ${stateClass(connection)}`;
-    const title = document.createElement('strong');
-    title.textContent = connection.label;
-    const status = document.createElement('small');
-    status.textContent = t(`connections.state.${connection.state}`);
-    card.dataset.state = connection.state;
-    if (connection.favorite) {
-      const favorite = document.createElement('span');
-      favorite.className = 'favorite-mark';
-      favorite.textContent = '★';
-      favorite.title = t('connections.favorite');
-      favorite.setAttribute('aria-label', t('connections.favorite'));
-      meta.append(dot, title, favorite, ...connectionBadges(connection), status);
-    } else {
-      meta.append(dot, title, ...connectionBadges(connection), status);
-    }
-    if (connection.environment) card.dataset.environment = connection.environment;
-    const detail = document.createElement('div');
-    detail.className = 'connection-detail';
-    detail.textContent = `${connection.user}@${connection.host}:${connection.port}/${connection.database}${connection.ssh_enabled ? ' · SSH' : ''}`;
-    const actions = document.createElement('div');
-    actions.className = 'connection-actions';
-    const connectButton = document.createElement('button');
-    connectButton.className = `button small ${connection.state === 'connected' ? 'disconnect-action' : 'connect-action'}`;
-    connectButton.type = 'button';
-    connectButton.textContent = connection.state === 'connected' ? t('connections.disconnect') : t('connections.connect');
-    connectButton.addEventListener('click', () => connection.state === 'connected' ? disconnect(connection.id) : connect(connection.id));
-    const edit = document.createElement('button');
-    edit.className = 'button small';
-    edit.type = 'button';
-    edit.textContent = t('connections.edit');
-    edit.addEventListener('click', () => showForm(connection));
-    const remove = document.createElement('button');
-    remove.className = 'button small danger';
-    remove.type = 'button';
-    remove.textContent = t('connections.delete');
-    remove.addEventListener('click', () => deleteConnection(connection.id));
-    actions.append(connectButton, edit, remove);
-    card.append(meta, actions, detail);
-    if (connection.state === 'error' && connection.error) {
-      const failure = document.createElement('div');
-      failure.className = 'connection-error';
-      failure.setAttribute('role', 'alert');
-      failure.textContent = connection.error;
-      card.append(failure);
-    }
-    list.append(card);
+  appendFolderContents(list, folderTree(state.connectionFolders, connections));
+}
+
+// Folders come first, then the connections, at every level.
+function appendFolderContents(container, node) {
+  container.append(...node.folders.map(connectionFolder), ...node.connections.map(connectionCard));
+}
+
+function connectionFolder(node) {
+  const { id, name } = node.folder;
+  const section = document.createElement('section');
+  section.className = 'connection-folder';
+  section.setAttribute('aria-label', name);
+  const row = document.createElement('div');
+  row.className = 'connection-folder-row';
+  const toggle = document.createElement('button');
+  toggle.type = 'button';
+  toggle.className = 'connection-folder-toggle';
+  const label = document.createElement('span');
+  label.textContent = name;
+  const count = document.createElement('small');
+  count.textContent = t('connections.count', { count: node.total });
+  const children = document.createElement('div');
+  children.className = 'connection-folder-children';
+  const showExpanded = () => {
+    const expanded = !collapsedFolders.has(id);
+    toggle.replaceChildren(treeMarker(expanded), label, count);
+    toggle.setAttribute('aria-expanded', String(expanded));
+    children.hidden = !expanded;
+  };
+  toggle.addEventListener('click', () => {
+    if (!collapsedFolders.delete(id)) collapsedFolders.add(id);
+    showExpanded();
+  });
+  const more = document.createElement('button');
+  more.type = 'button';
+  more.className = 'button small';
+  more.textContent = '⋯';
+  more.title = t('folders.menuFor', { name });
+  more.setAttribute('aria-label', more.title);
+  more.setAttribute('aria-haspopup', 'menu');
+  const openMenu = (x, y) => openContextMenu({ x, y, label: more.title, items: folderMenu(node.folder, more), returnFocus: more });
+  more.addEventListener('click', () => {
+    const bounds = more.getBoundingClientRect();
+    openMenu(bounds.left, bounds.bottom + 4);
+  });
+  row.addEventListener('contextmenu', (event) => {
+    event.preventDefault();
+    // The keyboard (Shift+F10) may report no pointer position.
+    const bounds = row.getBoundingClientRect();
+    openMenu(event.clientX || bounds.left + 24, event.clientY || bounds.bottom);
+  });
+  row.append(toggle, more);
+  if (node.folders.length || node.connections.length) {
+    appendFolderContents(children, node);
+  } else {
+    const empty = document.createElement('div');
+    empty.className = 'connection-folder-empty';
+    empty.textContent = t('folders.empty');
+    children.append(empty);
+  }
+  showExpanded();
+  section.append(row, children);
+  return section;
+}
+
+function folderMenu(folder, anchor) {
+  return [
+    { label: t('connections.new'), action: () => showForm(null, folder.id) },
+    { label: t('folders.newSubfolder'), action: () => void createFolder(folder) },
+    null,
+    { label: t('folders.rename'), action: () => void renameFolder(folder) },
+    { label: t('folders.move'), action: () => openFolderPicker(anchor, folder.name, folder.parent_id, folder.id, (parentId) => changeFolders('save_connection_folder', { id: folder.id, name: folder.name, parentId })) },
+    null,
+    { label: t('folders.delete'), danger: true, action: () => void deleteFolder(folder) },
+  ];
+}
+
+// Lists the destinations below `anchor`; the current one is disabled.
+function openFolderPicker(anchor, name, currentId, without, choose) {
+  const bounds = anchor.getBoundingClientRect();
+  const destinations = [{ id: null, path: t('folders.topLevel') }, ...folderPaths(state.connectionFolders, without)];
+  openContextMenu({
+    x: bounds.left, y: bounds.bottom + 4, label: t('folders.moveTo', { name }), returnFocus: anchor,
+    items: destinations.map(({ id, path }) => ({ label: path, disabled: id === (currentId ?? null), action: () => void choose(id) })),
+  });
+}
+
+async function changeFolders(command, args) {
+  try {
+    await invoke(command, args);
+    // A destination opens, so what was just put there is visible.
+    collapsedFolders.delete(args.folderId ?? args.parentId);
+    await refreshConnections();
+  } catch (error) {
+    await showAlert(errorMessage(error, t), t('folders.failed'));
   }
 }
 
-function showForm(connection = null) {
+async function createFolder(parent = null) {
+  const message = parent ? t('folders.createIn', { name: parent.name }) : t('folders.namePrompt');
+  const name = await showPrompt(message, t(parent ? 'folders.newSubfolder' : 'folders.new'), t('folders.name'));
+  if (name !== null) await changeFolders('save_connection_folder', { id: null, name, parentId: parent?.id ?? null });
+}
+
+async function renameFolder(folder) {
+  const name = await showPrompt(t('folders.renamePrompt', { name: folder.name }), t('folders.renameTitle'), t('folders.name'), '', folder.name);
+  if (name !== null && name !== folder.name) await changeFolders('save_connection_folder', { id: folder.id, name, parentId: folder.parent_id ?? null });
+}
+
+async function deleteFolder(folder) {
+  if (await showConfirm(t('folders.deleteConfirm', { name: folder.name }), t('folders.delete'), true)) await changeFolders('delete_connection_folder', { id: folder.id });
+}
+
+function fillFolderSelect(selectedId) {
+  const select = byId('connection-folder');
+  select.replaceChildren(...[{ id: '', path: t('folders.none') }, ...folderPaths(state.connectionFolders)].map(({ id, path }) => new Option(path, id)));
+  select.value = selectedId ?? '';
+}
+
+function connectionCard(connection) {
+  const card = document.createElement('article');
+  card.className = 'connection-card';
+  const meta = document.createElement('div');
+  meta.className = 'connection-meta';
+  const dot = document.createElement('span');
+  dot.className = `state-dot ${stateClass(connection)}`;
+  const title = document.createElement('strong');
+  title.textContent = connection.label;
+  const status = document.createElement('small');
+  status.textContent = t(`connections.state.${connection.state}`);
+  card.dataset.state = connection.state;
+  if (connection.favorite) {
+    const favorite = document.createElement('span');
+    favorite.className = 'favorite-mark';
+    favorite.textContent = '★';
+    favorite.title = t('connections.favorite');
+    favorite.setAttribute('aria-label', t('connections.favorite'));
+    meta.append(dot, title, favorite, ...connectionBadges(connection), status);
+  } else {
+    meta.append(dot, title, ...connectionBadges(connection), status);
+  }
+  if (connection.environment) card.dataset.environment = connection.environment;
+  const detail = document.createElement('div');
+  detail.className = 'connection-detail';
+  detail.textContent = `${connection.user}@${connection.host}:${connection.port}/${connection.database}${connection.ssh_enabled ? ' · SSH' : ''}`;
+  const actions = document.createElement('div');
+  actions.className = 'connection-actions';
+  const connectButton = document.createElement('button');
+  connectButton.className = `button small ${connection.state === 'connected' ? 'disconnect-action' : 'connect-action'}`;
+  connectButton.type = 'button';
+  connectButton.textContent = connection.state === 'connected' ? t('connections.disconnect') : t('connections.connect');
+  connectButton.addEventListener('click', () => connection.state === 'connected' ? disconnect(connection.id) : connect(connection.id));
+  const edit = document.createElement('button');
+  edit.className = 'button small';
+  edit.type = 'button';
+  edit.textContent = t('connections.edit');
+  edit.addEventListener('click', () => showForm(connection));
+  const remove = document.createElement('button');
+  remove.className = 'button small danger';
+  remove.type = 'button';
+  remove.textContent = t('connections.delete');
+  remove.addEventListener('click', () => deleteConnection(connection.id));
+  const move = document.createElement('button');
+  move.className = 'button small';
+  move.type = 'button';
+  move.textContent = t('folders.move');
+  move.setAttribute('aria-haspopup', 'menu');
+  move.hidden = !state.connectionFolders.length;
+  move.addEventListener('click', () => openFolderPicker(move, connection.label, connection.folder_id, null, (folderId) => changeFolders('move_connection', { id: connection.id, folderId })));
+  actions.append(connectButton, move, edit, remove);
+  card.append(meta, actions, detail);
+  if (connection.state === 'error' && connection.error) {
+    const failure = document.createElement('div');
+    failure.className = 'connection-error';
+    failure.setAttribute('role', 'alert');
+    failure.textContent = connection.error;
+    card.append(failure);
+  }
+  return card;
+}
+
+function showForm(connection = null, folderId = connection?.folder_id) {
   byId('connection-form').hidden = false;
   byId('form-title').textContent = connection ? t('connectionForm.editTitle') : t('connectionForm.newTitle');
   byId('connection-id').value = connection?.id ?? '';
@@ -1163,6 +1294,7 @@ function showForm(connection = null) {
   byId('user').value = connection?.user ?? '';
   fillTlsFields(connection);
   byId('favorite').checked = connection?.favorite ?? false;
+  fillFolderSelect(folderId);
   byId('environment').value = connection?.environment ?? '';
   byId('read-only').checked = connection?.read_only ?? false;
   byId('ssh-enabled').checked = connection?.ssh_enabled ?? false;
@@ -1189,10 +1321,11 @@ function hideForm() {
 async function refreshConnections() {
   state.connectionsError = null;
   try {
-    state.connections = await invoke('list_connections');
+    [state.connections, state.connectionFolders] = await Promise.all([invoke('list_connections'), invoke('list_connection_folders')]);
   } catch (error) {
     if (error?.code !== 'storage_damaged') throw error;
     state.connections = [];
+    state.connectionFolders = [];
     state.connectionsError = error;
   }
   for (const id of Object.keys(state.databases)) {
@@ -1445,7 +1578,7 @@ async function saveCurrentConnection(event) {
 // Each open session keeps its schemas in one element, moved into place whenever the tree is drawn
 // again. That is what lets several databases stay expanded at once.
 const explorerTrees = new Map();
-// Collapsed rows, as `connection:<id>` or `session:<id>`.
+// Collapsed rows, as `folder:<id>`, `connection:<id>` or `session:<id>`.
 const explorerCollapsed = new Set();
 // What each row can do: `menu()` returns its context menu and `toggle(open)` expands or collapses it.
 const explorerRows = new WeakMap();
@@ -1474,35 +1607,78 @@ function treeMarker(expanded) {
   return marker;
 }
 
+// The same folders as the connection list, each with its own open or closed state here.
+function appendExplorerFolder(container, node, selectedParent) {
+  for (const child of node.folders) {
+    const key = `folder:${child.folder.id}`;
+    const expanded = !explorerCollapsed.has(key);
+    const item = document.createElement('button');
+    item.type = 'button';
+    item.className = 'tree-item explorer-connection-folder';
+    item.dataset.treeKey = key;
+    item.setAttribute('aria-expanded', String(expanded));
+    const name = document.createElement('span');
+    name.className = 'tree-item-label';
+    name.textContent = child.folder.name;
+    name.title = child.folder.name;
+    item.append(treeMarker(expanded), name);
+    const toggle = (open) => setExplorerCollapsed(key, !open);
+    item.addEventListener('click', () => toggle(!expanded));
+    explorerRows.set(item, { toggle });
+    container.append(item);
+    if (!expanded) continue;
+    const children = document.createElement('div');
+    children.className = 'tree-children';
+    children.setAttribute('role', 'group');
+    children.setAttribute('aria-label', child.folder.name);
+    appendExplorerFolder(children, child, selectedParent);
+    container.append(children);
+  }
+  for (const connection of node.connections) appendExplorerConnection(container, connection, selectedParent);
+}
+
+function appendExplorerConnection(container, connection, selectedParent) {
+  const key = `connection:${connection.id}`;
+  const selected = [state.selectedConnectionId, selectedParent].includes(connection.id);
+  const databases = connection.state === 'connected' && state.databases[connection.id];
+  const loaded = Boolean(databases) || explorerTrees.has(connection.id);
+  const expanded = loaded && !explorerCollapsed.has(key);
+  const item = document.createElement('button');
+  item.type = 'button';
+  item.className = `tree-item ${selected ? 'selected' : ''}`;
+  item.dataset.treeKey = key;
+  item.setAttribute('aria-expanded', String(expanded));
+  const name = document.createElement('span');
+  name.className = 'tree-item-label';
+  name.textContent = connection.label;
+  item.append(treeMarker(expanded), name, ...connectionBadges(connection));
+  const toggle = (open) => (loaded ? setExplorerCollapsed(key, !open) : openExplorer(connection.id));
+  item.addEventListener('click', () => (selected && loaded ? toggle(!expanded) : selectExplorerSession(connection.id)));
+  explorerRows.set(item, { toggle });
+  container.append(item);
+  if (!expanded) return;
+  if (databases) container.append(explorerDatabaseList(connection));
+  else container.append(explorerTree(connection.id));
+}
+
+// Opens the row of a connection and every folder above it.
+function revealExplorerConnection(id) {
+  explorerCollapsed.delete(`connection:${id}`);
+  const folders = new Map(state.connectionFolders.map((folder) => [folder.id, folder]));
+  let folder = folders.get(connectionById(id)?.folder_id);
+  while (folder) {
+    explorerCollapsed.delete(`folder:${folder.id}`);
+    folder = folders.get(folder.parent_id);
+  }
+}
+
 function renderExplorerConnections() {
   const pane = byId('explorer-tree');
   const { scrollTop } = pane;
   const focused = pane.contains(document.activeElement) ? document.activeElement : null;
   pane.replaceChildren();
   const selectedParent = connectionById(state.selectedConnectionId)?.parent_id;
-  for (const connection of savedConnections()) {
-    const key = `connection:${connection.id}`;
-    const selected = [state.selectedConnectionId, selectedParent].includes(connection.id);
-    const databases = connection.state === 'connected' && state.databases[connection.id];
-    const loaded = Boolean(databases) || explorerTrees.has(connection.id);
-    const expanded = loaded && !explorerCollapsed.has(key);
-    const item = document.createElement('button');
-    item.type = 'button';
-    item.className = `tree-item ${selected ? 'selected' : ''}`;
-    item.dataset.treeKey = key;
-    item.setAttribute('aria-expanded', String(expanded));
-    const name = document.createElement('span');
-    name.className = 'tree-item-label';
-    name.textContent = connection.label;
-    item.append(treeMarker(expanded), name, ...connectionBadges(connection));
-    const toggle = (open) => (loaded ? setExplorerCollapsed(key, !open) : openExplorer(connection.id));
-    item.addEventListener('click', () => (selected && loaded ? toggle(!expanded) : selectExplorerSession(connection.id)));
-    explorerRows.set(item, { toggle });
-    pane.append(item);
-    if (!expanded) continue;
-    if (databases) pane.append(explorerDatabaseList(connection));
-    else pane.append(explorerTree(connection.id));
-  }
+  appendExplorerFolder(pane, folderTree(state.connectionFolders, savedConnections()), selectedParent);
   if (!savedConnections().length) {
     const empty = document.createElement('div');
     empty.className = 'empty-state';
@@ -1628,7 +1804,7 @@ async function selectExplorerSession(id) {
   if (explorerTrees.get(id)?.dataset.loaded !== 'true') { await openExplorer(id); return; }
   if (state.selectedConnectionId !== id) selectExplorerSchema(id, null);
   explorerCollapsed.delete(`session:${id}`);
-  explorerCollapsed.delete(`connection:${connectionById(id)?.parent_id || id}`);
+  revealExplorerConnection(connectionById(id)?.parent_id || id);
   renderExplorerConnections();
 }
 
@@ -5355,7 +5531,7 @@ async function openExplorer(id) {
   tree.dataset.loaded = 'false';
   const reopen = [...tree.querySelectorAll('.tree-group[data-schema]')].filter((group) => !group.children[1].hidden).map((group) => group.dataset.schema);
   explorerCollapsed.delete(`session:${id}`);
-  explorerCollapsed.delete(`connection:${connection.parent_id || id}`);
+  revealExplorerConnection(connection.parent_id || id);
   renderExplorerConnections();
   const current = state.connections.find((item) => item.id === id);
   if (current?.state !== 'connected') {
@@ -5704,6 +5880,7 @@ async function boot() {
 }
 
 byId('new-connection').addEventListener('click', () => showForm());
+byId('new-folder').addEventListener('click', () => void createFolder());
 byId('open-command-palette').addEventListener('click', openCommandPalette);
 for (const element of document.querySelectorAll('[data-close-command-palette]')) element.addEventListener('click', closeCommandPalette);
 byId('command-search').addEventListener('keydown', moveCommandSelection);

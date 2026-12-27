@@ -37,14 +37,18 @@ Os canais de distribuição são:
 |---|---|---|
 | Windows x64 NSIS (`.exe`) | GitHub Release | suportado a partir da próxima tag |
 | Ubuntu 24.04 x64 (`.deb`) | GitHub Release | suportado a partir da próxima tag |
+| Ubuntu 26.04 x64 (`.deb`) | GitHub Release | suportado a partir da próxima tag |
 | Fedora 43 x64 (`.rpm`) | GitHub Release | suportado a partir da próxima tag |
+| Fedora 44 x64 (`.rpm`) | GitHub Release | suportado a partir da próxima tag |
+| Fedora 45 x64 (`.rpm`) | GitHub Release | suportado a partir da próxima tag |
 | openSUSE Leap 16.0 x64 (`.rpm`) | GitHub Release | suportado a partir da próxima tag |
+| openSUSE Leap 16.1 x64 (`.rpm`) | GitHub Release | suportado a partir da próxima tag |
 | openSUSE Leap 16.1 (`.rpm`) | OBS `home:rodrigosbrito:lyra/postgres-draco` | suportado |
 
 O workflow `release.yml` é acionado apenas por uma tag `vX.Y.Z` existente (ou
 manualmente apontando para ela), exige que a tag coincida com as versões do
 workspace, frontend e Tauri, compila cada RPM dentro da distribuição de destino
-e publica os quatro pacotes mais um `SHA256SUMS`. O instalador NSIS usa o modo
+e publica os oito pacotes mais um `SHA256SUMS`. O instalador NSIS usa o modo
 `currentUser`; a aplicação release usa o subsistema gráfico do Windows e não
 abre uma janela de console. Assinatura Authenticode ainda depende da futura
 configuração de um certificado no repositório.
@@ -65,7 +69,7 @@ trazem `hreflang` recíproco (`x-default` aponta para o inglês), um link visív
 idioma e entram no `sitemap.xml`. Ao mudar o conteúdo de uma, atualize a outra.
 
 Ao publicar, o workflow troca a versão citada nas duas páginas pela release mais recente do
-GitHub e falha se essa release não tiver os quatro pacotes linkados. O job `publish` do
+GitHub e falha se essa release não tiver os pacotes linkados; o card de uma distribuição incluída depois dela só aparece quando a release traz o pacote. O job `publish` do
 `release.yml` dispara o `Site` ao final, então os links de download acompanham cada tag sem
 editar o HTML. O teste `frontend/tests/distribution.test.mjs` garante que as duas páginas partem
 da mesma versão e mantêm os `hreflang`.

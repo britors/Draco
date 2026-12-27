@@ -99,13 +99,13 @@ cargo test -p draco-tauri
 
 ## Instalação
 
-Cada tag `vX.Y.Z` gera e anexa à GitHub Release quatro pacotes nativos:
+Cada tag `vX.Y.Z` gera e anexa à GitHub Release oito pacotes nativos:
 
 - instalador Windows x64 em NSIS (`.exe`), sem janela de console e instalado
   para o usuário atual por padrão;
-- pacote `.deb` compilado no Ubuntu 24.04;
-- pacote `.rpm` compilado no Fedora 43;
-- pacote `.rpm` compilado no openSUSE Leap 16.0.
+- pacote `.deb` compilado no Ubuntu 24.04 e no 26.04;
+- pacote `.rpm` compilado no Fedora 43, no 44 e no 45;
+- pacote `.rpm` compilado no openSUSE Leap 16.0 e no 16.1.
 
 O RPM oficial via OBS (`home:rodrigosbrito:lyra/postgres-draco`) continua
 disponível para openSUSE. O nome do pacote OBS não é "draco" simples porque

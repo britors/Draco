@@ -6,6 +6,7 @@ pub mod assistant;
 pub mod connection;
 pub mod connection_import;
 pub mod error;
+pub mod folders;
 pub mod github;
 mod legacy_secrets;
 pub mod manager;

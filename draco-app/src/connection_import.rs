@@ -349,6 +349,7 @@ fn import_input(connection: &ImportedConnection) -> ConnectionInput {
         ssh_jump_user: None,
         ssh_jump_key_path: None,
         favorite: false,
+        folder_id: None,
         environment: None,
         read_only: false,
     }

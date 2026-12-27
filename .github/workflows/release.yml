@@ -96,19 +96,29 @@ jobs:
           retention-days: 7
 
   debian-deb:
-    name: Ubuntu 24.04 x64 · DEB
+    name: Ubuntu ${{ matrix.version }} x64 · DEB
     needs: validate
     runs-on: ubuntu-24.04
+    container: ubuntu:${{ matrix.version }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - version: '24.04'
+          - version: '26.04'
     timeout-minutes: 60
     steps:
+      - name: Install Tauri and Debian packaging dependencies
+        env:
+          DEBIAN_FRONTEND: noninteractive
+        run: >-
+          apt-get update && apt-get install --yes --no-install-recommends
+          build-essential ca-certificates curl git jq pkg-config
+          libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev
+          libxdo-dev libssl-dev librsvg2-dev desktop-file-utils file patchelf
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ needs.validate.outputs.tag }}
-      - name: Install Tauri and Debian packaging dependencies
-        run: >-
-          sudo apt-get update && sudo apt-get install --yes --no-install-recommends
-          libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev
-          libxdo-dev libssl-dev librsvg2-dev desktop-file-utils file patchelf
       - uses: dtolnay/rust-toolchain@4cda84d5c5c54efe2404f9d843567869ab1699d4
         with:
           toolchain: stable
@@ -138,19 +148,26 @@ jobs:
           set -euo pipefail
           mapfile -t packages < <(find target/release/bundle/deb -maxdepth 1 -type f -name '*.deb')
           test "${#packages[@]}" -eq 1
-          install -Dm644 "${packages[0]}" "dist/draco_${VERSION}_ubuntu24.04_amd64.deb"
+          install -Dm644 "${packages[0]}" "dist/draco_${VERSION}_ubuntu${{ matrix.version }}_amd64.deb"
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
-          name: ubuntu-deb
+          name: ubuntu-${{ matrix.version }}-deb
           path: dist/*.deb
           if-no-files-found: error
           retention-days: 7
 
   fedora-rpm:
-    name: Fedora 43 x64 · RPM
+    name: Fedora ${{ matrix.version }} x64 · RPM
     needs: validate
     runs-on: ubuntu-24.04
-    container: fedora:43
+    container: fedora:${{ matrix.version }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - version: '43'
+          - version: '44'
+          - version: '45'
     timeout-minutes: 60
     steps:
       - name: Install build and packaging dependencies
@@ -190,24 +207,31 @@ jobs:
           set -euo pipefail
           mapfile -t packages < <(find target/release/bundle/rpm -maxdepth 1 -type f -name '*.rpm')
           test "${#packages[@]}" -eq 1
-          install -Dm644 "${packages[0]}" "dist/draco_${VERSION}_fedora43_x86_64.rpm"
+          install -Dm644 "${packages[0]}" "dist/draco_${VERSION}_fedora${{ matrix.version }}_x86_64.rpm"
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
-          name: fedora-rpm
+          name: fedora-${{ matrix.version }}-rpm
           path: dist/*.rpm
           if-no-files-found: error
           retention-days: 7
 
   opensuse-rpm:
-    name: openSUSE Leap 16.0 x64 · RPM
+    name: openSUSE Leap ${{ matrix.version }} x64 · RPM
     needs: validate
     runs-on: ubuntu-24.04
-    container: opensuse/leap:16.0
+    container: opensuse/leap:${{ matrix.version }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - version: '16.0'
+          - version: '16.1'
     timeout-minutes: 60
     steps:
       - name: Install build and packaging dependencies
+        # The image can carry a newer library than the repository, which blocks its -devel package.
         run: >-
-          zypper --non-interactive install git-core curl gcc gcc-c++ make pkgconf-pkg-config
+          zypper --non-interactive install --allow-downgrade --force-resolution git-core curl gcc gcc-c++ make pkgconf-pkg-config
           rust cargo cpio desktop-file-utils
           rpm-build file 'pkgconfig(webkit2gtk-4.1)' 'pkgconfig(gtk+-3.0)'
           'pkgconfig(openssl)' 'pkgconfig(librsvg-2.0)'
@@ -244,10 +268,10 @@ jobs:
           set -euo pipefail
           mapfile -t packages < <(find target/release/bundle/rpm -maxdepth 1 -type f -name '*.rpm')
           test "${#packages[@]}" -eq 1
-          install -Dm644 "${packages[0]}" "dist/draco_${VERSION}_opensuse-leap16.0_x86_64.rpm"
+          install -Dm644 "${packages[0]}" "dist/draco_${VERSION}_opensuse-leap${{ matrix.version }}_x86_64.rpm"
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
-          name: opensuse-rpm
+          name: opensuse-leap-${{ matrix.version }}-rpm
           path: dist/*.rpm
           if-no-files-found: error
           retention-days: 7

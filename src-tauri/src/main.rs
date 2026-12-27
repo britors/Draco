@@ -10,7 +10,7 @@ use std::{fs, io};
 use draco_app::{
     AdminView, AlterTableInput, AlterTablePreviewView, Application, ApplicationError,
     AssistantMessageView, AssistantReplyView, BackupFormat, BackupOptionsInput, BrowseFilter,
-    BrowseSort, BrowseTableView, CompletionDataView, ConnectionImportPreviewView,
+    BrowseSort, BrowseTableView, CompletionDataView, ConnectionFolder, ConnectionImportPreviewView,
     ConnectionImportResultView, ConnectionImportSource, ConnectionInput, ConnectionView,
     CreateRoleInput, CreateTableInput, CronJobInput, CronJobRunView, CronJobsView, DashboardView,
     DatabaseView, DeleteTableRowInput, ErdView, ExtensionsView, FileAuthorizationPurpose,
@@ -337,6 +337,49 @@ async fn import_connections(
 async fn discard_connection_import(state: State<'_, Application>) -> Result<(), CommandError> {
     state.discard_connection_import().await;
     Ok(())
+}
+
+#[tauri::command]
+fn list_connection_folders(
+    state: State<'_, Application>,
+) -> Result<Vec<ConnectionFolder>, CommandError> {
+    state.list_connection_folders().map_err(Into::into)
+}
+
+#[tauri::command]
+async fn save_connection_folder(
+    state: State<'_, Application>,
+    id: Option<String>,
+    name: String,
+    parent_id: Option<String>,
+) -> Result<ConnectionFolder, CommandError> {
+    state
+        .save_connection_folder(id.as_deref(), &name, parent_id.as_deref())
+        .await
+        .map_err(Into::into)
+}
+
+#[tauri::command]
+async fn delete_connection_folder(
+    state: State<'_, Application>,
+    id: String,
+) -> Result<(), CommandError> {
+    state
+        .delete_connection_folder(&id)
+        .await
+        .map_err(Into::into)
+}
+
+#[tauri::command]
+async fn move_connection(
+    state: State<'_, Application>,
+    id: String,
+    folder_id: Option<String>,
+) -> Result<(), CommandError> {
+    state
+        .move_connection(&id, folder_id.as_deref())
+        .await
+        .map_err(Into::into)
 }
 
 #[tauri::command]
@@ -1704,6 +1747,10 @@ fn builder() -> tauri::Builder<tauri::Wry> {
             import_connections,
             discard_connection_import,
             delete_connection,
+            list_connection_folders,
+            save_connection_folder,
+            delete_connection_folder,
+            move_connection,
             connect_stored,
             disconnect,
             execute_query,
