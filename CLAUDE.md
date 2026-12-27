@@ -58,6 +58,7 @@ A bridge registrada em `src-tauri/src/main.rs` oferece:
   `.pgpass`/`pg_service.conf` (senhas só no keyring, cada conexão testada antes de salvar), incluindo SSH/jump host, ambiente (desenvolvimento/homologação/
   produção, com marcação visual) e modo somente leitura
   (`default_transaction_read_only`); escrita em produção pede o nome da conexão;
+- pastas em vários níveis na lista de conexões e na árvore do Explorer (`draco-core/src/folders.rs`, salvas em `connections.toml`);
 - Explorer com todos os bancos em que a role tem `CONNECT` (cada um abre uma sessão própria,
   `<conexão>::<banco>`) numa árvore única e lazy: conexão, banco, schema, grupos com contagem
   (tabelas, views, funções, procedures, triggers e sequences) e objetos, mais busca global. O

@@ -161,6 +161,9 @@ O shell inicial em `src-tauri` expõe:
 | `list_databases` | listar os bancos em que a role tem `CONNECT`, sem templates, com o `session_id` de cada um |
 | `open_database` | abrir uma sessão em outro banco com a mesma credencial e o mesmo túnel SSH (pool de 2) |
 | `save_connection` / `delete_connection` | persistir metadados sem senha, incluindo `environment` (`development`/`staging`/`production` ou ausente) e `read_only`; mudar `read_only` fecha a sessão ativa |
+| `list_connection_folders` | listar as pastas (`id`, `name`, `parent_id`), sem limite de níveis; cada conexão traz o próprio `folder_id` |
+| `save_connection_folder` / `delete_connection_folder` | criar, renomear, mover e excluir pastas; o nome é único entre irmãs, uma pasta não entra nela mesma nem nas subpastas, e excluir sobe o conteúdo um nível sem apagar conexões |
+| `move_connection` | mudar a pasta de uma conexão sem fechar a sessão nem exigir novo teste |
 | `connect_stored` / `disconnect` | ciclo de vida usando o Secret Service no backend |
 | `test_connection` | testar draft e credenciais antes de persistir |
 | `parse_connection_url` | transformar uma URL `postgres://`/`postgresql://` em campos do formulário; a senha da URL volta só para o campo de senha transitório e o salvamento continua exigindo `test_connection` |

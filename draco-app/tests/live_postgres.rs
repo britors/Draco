@@ -55,6 +55,7 @@ fn live_input(id: &str, label: &str, read_only: bool) -> ConnectionInput {
         ssh_jump_user: None,
         ssh_jump_key_path: None,
         favorite: false,
+        folder_id: None,
         environment: None,
         read_only,
     }

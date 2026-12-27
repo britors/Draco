@@ -48,6 +48,9 @@ pub struct DbConnection {
     pub ssh_jump_key_path: Option<String>,
     #[serde(default)]
     pub favorite: bool,
+    /// The folder (`folders::ConnectionFolder`) it is listed in; absent at the top level.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub environment: Option<ConnectionEnvironment>,
     /// Opens every session with `default_transaction_read_only = on`, so PostgreSQL itself
@@ -79,12 +82,13 @@ impl DbConnection {
         }
     }
 
-    /// Whether a session opened with `other` is still valid for `self`: only the label, favorite
-    /// and environment, which do not affect the session, may differ.
+    /// Whether a session opened with `other` is still valid for `self`: only the label, favorite,
+    /// folder and environment, which do not affect the session, may differ.
     pub fn same_session(&self, other: &Self) -> bool {
         let comparable = |conn: &Self| Self {
             label: String::new(),
             favorite: false,
+            folder_id: None,
             environment: None,
             ..conn.clone()
         };
@@ -153,6 +157,7 @@ impl Default for DbConnection {
             ssh_jump_user: None,
             ssh_jump_key_path: None,
             favorite: false,
+            folder_id: None,
             environment: None,
             read_only: false,
         }

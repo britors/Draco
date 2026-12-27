@@ -69,7 +69,7 @@
         <div class="workspace-content">
         <section id="view-connections" class="view active">
           <section class="panel">
-            <div class="panel-heading"><div><h2 data-i18n="connections.title">Connections</h2><small class="heading-detail" id="connection-count"></small></div><div class="form-actions"><button class="button" id="import-connections" type="button" data-i18n="connectionImport.open">Import…</button><button class="button primary" id="new-connection" type="button" data-i18n="connections.new">New connection</button></div></div>
+            <div class="panel-heading"><div><h2 data-i18n="connections.title">Connections</h2><small class="heading-detail" id="connection-count"></small></div><div class="form-actions"><button class="button" id="import-connections" type="button" data-i18n="connectionImport.open">Import…</button><button class="button" id="new-folder" type="button" data-i18n="folders.new">New folder</button><button class="button primary" id="new-connection" type="button" data-i18n="connections.new">New connection</button></div></div>
             <div id="connection-list" class="connection-list"></div>
           </section>
           <form id="connection-form" class="panel form-panel" hidden>
@@ -94,6 +94,7 @@
             </div>
             <label class="check-row"><input id="favorite" type="checkbox" /> <span data-i18n="connectionForm.favorite">Favorite connection</span></label>
             <div class="form-grid">
+              <label><span data-i18n="folders.folder">Folder</span><select id="connection-folder"></select></label>
               <label><span data-i18n="connectionForm.environment">Environment</span><select id="environment"><option value="" data-i18n="environment.none">Not set</option><option value="development" data-i18n="environment.development">Development</option><option value="staging" data-i18n="environment.staging">Staging</option><option value="production" data-i18n="environment.production">Production</option></select></label>
             </div>
             <label class="check-row"><input id="read-only" type="checkbox" /> <span data-i18n="connectionForm.readOnly">Read-only sessions (PostgreSQL rejects writes)</span></label>

@@ -11,6 +11,7 @@ use uuid::Uuid;
 
 use crate::connection::DbConnection;
 use crate::error::{CoreError, Result};
+use crate::folders::{self, ConnectionFolder, FolderError};
 
 // Not the desktop app ID (`br.com.dracodb.Draco`): these components pick the on-disk location
 // (`lyraos\Draco` on Windows), so changing them would orphan existing connections and history.
@@ -125,12 +126,64 @@ fn write_atomic(path: &Path, contents: &[u8]) -> Result<()> {
 
 #[derive(Debug, Default, Serialize, Deserialize)]
 struct ConnectionsFile {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    folders: Vec<ConnectionFolder>,
     #[serde(default)]
     connections: Vec<DbConnection>,
 }
 
+impl ConnectionsFile {
+    fn repaired(mut self) -> Self {
+        folders::repair(&mut self.folders, &mut self.connections);
+        self
+    }
+}
+
 pub fn list_connections() -> Vec<DbConnection> {
-    read_toml::<ConnectionsFile>("connections.toml").connections
+    read_toml::<ConnectionsFile>("connections.toml")
+        .repaired()
+        .connections
+}
+
+pub fn list_folders() -> Result<Vec<ConnectionFolder>> {
+    Ok(read_for_update::<ConnectionsFile>("connections.toml")?
+        .repaired()
+        .folders)
+}
+
+/// Applies a folder change and saves it. A refused change leaves the file untouched.
+fn update_folders<T>(
+    change: impl FnOnce(&mut ConnectionsFile) -> std::result::Result<T, FolderError>,
+) -> Result<std::result::Result<T, FolderError>> {
+    let mut file = read_for_update::<ConnectionsFile>("connections.toml")?.repaired();
+    let outcome = change(&mut file);
+    if outcome.is_ok() {
+        write_toml("connections.toml", &file)?;
+    }
+    Ok(outcome)
+}
+
+/// Creates a folder (no `id`), or renames and moves an existing one.
+pub fn save_folder(
+    id: Option<&str>,
+    name: &str,
+    parent_id: Option<&str>,
+) -> Result<std::result::Result<ConnectionFolder, FolderError>> {
+    update_folders(|file| folders::save(&mut file.folders, id, name, parent_id))
+}
+
+/// Deletes a folder, moving its connections and subfolders to the folder above.
+pub fn delete_folder(id: &str) -> Result<std::result::Result<(), FolderError>> {
+    update_folders(|file| folders::delete(&mut file.folders, &mut file.connections, id))
+}
+
+pub fn move_connection(
+    id: &str,
+    folder_id: Option<&str>,
+) -> Result<std::result::Result<(), FolderError>> {
+    update_folders(|file| {
+        folders::move_connection(&file.folders, &mut file.connections, id, folder_id)
+    })
 }
 
 /// Fails when the saved connections exist but cannot be read, so the UI can say so instead of
@@ -563,6 +616,22 @@ mod tests {
     use super::*;
 
     const FILE: &str = "connections.toml";
+
+    #[test]
+    fn folders_round_trip_and_files_without_them_still_load() {
+        let legacy = "[[connections]]\nid = \"a\"\nlabel = \"A\"\nhost = \"h\"\nport = 5432\ndatabase = \"d\"\nuser = \"u\"\n";
+        let mut file: ConnectionsFile = toml::from_str(legacy).unwrap();
+        assert!(file.folders.is_empty());
+        assert!(!toml::to_string_pretty(&file).unwrap().contains("folder"));
+
+        let top = folders::save(&mut file.folders, None, "Clients", None).unwrap();
+        let sub = folders::save(&mut file.folders, None, "Acme", Some(&top.id)).unwrap();
+        file.connections[0].folder_id = Some(sub.id.clone());
+        let raw = toml::to_string_pretty(&file).unwrap();
+        let loaded = toml::from_str::<ConnectionsFile>(&raw).unwrap().repaired();
+        assert_eq!(loaded.folders, [top, sub]);
+        assert_eq!(loaded.connections, file.connections);
+    }
 
     fn names(dir: &Path) -> Vec<String> {
         let mut names: Vec<String> = fs::read_dir(dir)
