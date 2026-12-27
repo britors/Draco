@@ -112,9 +112,10 @@ disponível para openSUSE. O nome do pacote OBS não é "draco" simples porque
 esse nome já é usado pelo projeto "graphics" do openSUSE; o aplicativo continua
 se chamando Draco.
 
-> **Release Tauri:** a versão `3.1.0` distribui pacotes nativos no GitHub para
-> Windows, Ubuntu, Fedora e openSUSE e mantém o RPM oficial no OBS. Ela traz
-> pastas em vários níveis para organizar as conexões e pacotes para Fedora 44 e 45,
+> **Release Tauri:** a versão `3.2.0` distribui pacotes nativos no GitHub para
+> Windows, Ubuntu, Fedora e openSUSE e mantém o RPM oficial no OBS. Ela mostra
+> resultados grandes de imediato: 50 linhas por vez, com o total, carregando mais ao
+> rolar. A `3.1.0` trouxe pastas em vários níveis para organizar as conexões e pacotes para Fedora 44 e 45,
 > openSUSE Leap 16.1 e Ubuntu 26.04. A `3.0.0` trouxe um
 > novo leiaute, painel com gráficos ao vivo, todos os bancos acessíveis em uma árvore e
 > conexão por aba SQL. A `2.3.1` corrigiu diálogos que não abriam desde a `2.2.0`. A `2.3.0` trouxe um provedor de IA compatível com OpenAI (experimental), com URL configurável (Ollama, LM Studio, vLLM)

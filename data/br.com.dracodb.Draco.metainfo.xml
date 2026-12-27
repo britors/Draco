@@ -98,6 +98,12 @@
   </supports>
 
   <releases>
+    <release version="3.2.0" date="2026-12-27">
+      <description>
+        <p>Large query results open right away: the SQL editor shows the first 50 rows with the total count and loads more as you scroll.</p>
+        <p xml:lang="pt-BR">Resultados grandes abrem na hora: o editor SQL mostra as primeiras 50 linhas com o total e carrega mais conforme a rolagem.</p>
+      </description>
+    </release>
     <release version="3.1.0" date="2026-12-27">
       <description>
         <p>Organize connections in folders, with as many levels as you need. The folders appear in the connection list and in the object tree.</p>
